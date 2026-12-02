@@ -1,0 +1,19 @@
+[package]
+name = "vaultpulse-desktop"
+version = "0.2.0"
+description = "100% Native GTK4 + Wayland wlr-layer-shell Desktop Wallpaper Widget for VaultPulse (Zero HTML)"
+edition = "2021"
+
+[[bin]]
+name = "vaultpulse-desktop"
+path = "src/main.rs"
+
+[dependencies]
+vaultpulse-core = { path = "../vaultpulse-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+serde_json = "1"
+chrono = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = "0.9"
+gtk4-layer-shell = "0.4"

@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+target/
+src-tauri/target/
+src-tauri/binaries/
+crates/*/target/
+1.blob
+*.AppImage
+*.deb
+*.rpm
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

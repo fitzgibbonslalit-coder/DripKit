@@ -1,0 +1,38 @@
+{
+  "name": "vaultpulse",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Open-Source Fortnite Locker, Combo Builder, Item Shop, Ranked Telemetry & Wayland Wallpaper Widget",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "sidecar:debug": "node scripts/prepare-sidecar.mjs",
+    "sidecar:release": "node scripts/prepare-sidecar.mjs --release",
+    "desktop:build": "cargo build --release --manifest-path crates/vaultpulse-desktop/Cargo.toml",
+    "tauri:dev": "node scripts/prepare-sidecar.mjs && tauri dev",
+    "tauri:build": "node scripts/prepare-sidecar.mjs --release && tauri build"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-autostart": "^2.3.0",
+    "@tauri-apps/plugin-notification": "^2.2.2",
+    "lucide-react": "^0.511.0",
+    "motion": "^14.14.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

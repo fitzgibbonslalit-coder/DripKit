@@ -1,0 +1,54 @@
+# Maintainer: VaultPulse Contributors
+pkgname=vaultpulse
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Open-source Fortnite Locker, Combo Builder, Item Shop, Ranked Telemetry & Wayland Wallpaper Widget"
+arch=('x86_64')
+url="https://github.com/vaultpulse/vaultpulse"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk4'
+  'gtk4-layer-shell'
+  'libappindicator-gtk3'
+  'hicolor-icon-theme'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'nodejs'
+  'npm'
+)
+source=()
+sha256sums=()
+
+build() {
+  cd "${startdir}/../.."
+  npm ci
+  node scripts/prepare-sidecar.mjs --release
+  npx tauri build --no-bundle
+}
+
+package() {
+  local root="${startdir}/../.."
+
+  install -Dm755 "${root}/src-tauri/target/release/vaultpulse" \
+    "${pkgdir}/usr/bin/vaultpulse"
+  install -Dm755 "${root}/crates/vaultpulse-desktop/target/release/vaultpulse-desktop" \
+    "${pkgdir}/usr/bin/vaultpulse-desktop"
+  install -Dm644 "${root}/src-tauri/icons/128x128@2x.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/vaultpulse.png"
+  install -Dm644 "${root}/src-tauri/icons/128x128.png" \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/vaultpulse.png"
+
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/vaultpulse.desktop" <<'EOF'
+[Desktop Entry]
+Name=VaultPulse
+Comment=Fortnite Locker, Combo Studio, Item Shop & Ranked Companion
+Exec=vaultpulse
+Icon=vaultpulse
+Terminal=false
+Type=Application
+Categories=Game;Utility;
+EOF
+}

@@ -1,0 +1,372 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --stitch-bg: #0b0e14;
+    --stitch-surface: #10131a;
+    --stitch-card: #161b24;
+    --stitch-card-hover: #1d2432;
+    --stitch-outline: #263042;
+    --stitch-cyan: #00e5ff;
+    --stitch-amber: #ff7b1c;
+    --stitch-divine: #ec4899;
+    --stitch-good: #00e676;
+    --scrollbar-thumb: #4b5c7a;
+    --scrollbar-track: #10131a;
+  }
+
+  * {
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background: #0b0e14;
+    color: #f0f3f8;
+    font-family: "Geist", system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Space Grotesk", system-ui, sans-serif;
+  }
+
+  .font-mono, .tabular-nums {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+  }
+}
+
+/* Standard Scrollbars with Legacy WebKit Fallback */
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 229, 255, 0.65);
+  }
+}
+
+/* Native Top-Layer Modal Dialog Rules (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  max-width: min(94vw, 48rem);
+  max-height: 90vh;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(6, 9, 14, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+/* Column Layout Containment & Container Queries */
+.vp-contain-column {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px auto 720px;
+}
+
+@supports not (content-visibility: auto) {
+  .vp-contain-column {
+    contain: layout style paint;
+  }
+}
+
+.vp-container-inline {
+  container-type: inline-size;
+}
+
+/* Subtle Tactical Cyber Grid Backdrop */
+.stitch-backdrop {
+  background-color: #0b0e14;
+  background-image:
+    radial-gradient(circle at 14% 8%, rgba(0, 229, 255, 0.06) 0%, transparent 38%),
+    radial-gradient(circle at 86% 92%, rgba(255, 123, 28, 0.05) 0%, transparent 40%),
+    linear-gradient(rgba(38, 48, 66, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(38, 48, 66, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+/* Stitch Elevated Mechanical Surface */
+.stitch-panel {
+  background: linear-gradient(180deg, rgba(22, 27, 36, 0.96) 0%, rgba(15, 19, 27, 0.98) 100%);
+  border: 1px solid rgba(59, 70, 92, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* GPU-friendly offscreen layout/paint containment for large cosmetic grids */
+.perf-grid-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 275px;
+  contain: layout paint;
+}
+
+.perf-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
+  contain: layout paint;
+}
+
+/* Keyframes — Pure transform + opacity (0 filter/blur invalidations!) */
+@keyframes card-spring-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes slot-equip-pop {
+  0% {
+    opacity: 0.4;
+    transform: translate3d(0, 6px, 0) scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes modal-zoom-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+.animate-card-enter {
+  animation: card-spring-in 220ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.animate-slot-equip {
+  animation: slot-equip-pop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-in {
+  animation: modal-zoom-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Lightweight GPU-Composited Card Hover */
+.holo-card {
+  position: relative;
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms ease-out;
+}
+
+.holo-card:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: rgba(0, 229, 255, 0.6);
+}
+
+@keyframes stitch-tab-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cta-shimmer {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  100% {
+    transform: translate3d(240%, 0, 0) skewX(-18deg);
+  }
+}
+
+.animate-stitch-enter {
+  animation: stitch-tab-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Action Button Hover with Stitch GPU Shimmer */
+.btn-shimmer {
+  position: relative;
+  overflow: hidden;
+  transition: transform 120ms ease-out, opacity 120ms ease-out;
+}
+.btn-shimmer:hover {
+  transform: translate3d(0, -1px, 0);
+}
+.btn-shimmer:active {
+  transform: translate3d(0, 0, 0) scale(0.98);
+}
+.btn-shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: translate3d(-130%, 0, 0) skewX(-18deg);
+}
+.btn-shimmer:hover::after {
+  animation: cta-shimmer 650ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 120Hz GPU-Composited Stitch Kinetic Stage & HUD Motion */
+@keyframes hero-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes radar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes equip-shockwave {
+  0% {
+    opacity: 0.9;
+    transform: scale3d(0.45, 0.45, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(1.65, 1.65, 1);
+  }
+}
+
+@keyframes holo-scan {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -100%, 0);
+  }
+  25% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 260%, 0);
+  }
+}
+
+@keyframes bar-grow {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes radar-ping {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  80%, 100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+.animate-hero-float {
+  animation: hero-float 4.2s ease-in-out infinite;
+}
+
+.animate-radar-spin {
+  animation: radar-spin 22s linear infinite;
+}
+
+.animate-radar-spin-rev {
+  animation: radar-spin 15s linear infinite reverse;
+}
+
+.animate-equip-shockwave {
+  animation: equip-shockwave 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-holo-scan {
+  animation: holo-scan 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-bar-grow {
+  transform-origin: left center;
+  animation: bar-grow 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-radar-ping {
+  animation: radar-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.animate-stagger-1 {
+  animation: stitch-tab-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) 30ms both;
+}
+
+.animate-stagger-2 {
+  animation: stitch-tab-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) 65ms both;
+}
+
+.animate-stagger-3 {
+  animation: stitch-tab-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) 100ms both;
+}
+
+.animate-stagger-4 {
+  animation: stitch-tab-enter 240ms cubic-bezier(0.16, 1, 0.3, 1) 135ms both;
+}
+
+.stitch-card-lift {
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms ease-out;
+}
+
+.stitch-card-lift:hover {
+  transform: translate3d(0, -2px, 0);
+  border-color: rgba(0, 229, 255, 0.55);
+}

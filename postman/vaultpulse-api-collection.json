@@ -1,0 +1,106 @@
+{
+  "info": {
+    "name": "VaultPulse — Fortnite & Epic Games Companion API Contract",
+    "_postman_id": "a72d44e1-8f2a-4c31-9d82-731094e2c102",
+    "description": "Local Git-versioned Postman collection documenting the external Fortnite-API.com v2 and Epic Games MCP / LockerService v4 / Habanero / StatsProxy endpoints used by VaultPulse. All credentials use collection variables (never commit tokens).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "fortnite_api_base", "value": "https://fortnite-api.com/v2" },
+    { "key": "fortnite_api_key", "value": "" },
+    { "key": "language", "value": "ru" },
+    { "key": "epic_account_id", "value": "" },
+    { "key": "epic_eg1_token", "value": "" },
+    { "key": "eos_access_token", "value": "" },
+    { "key": "deployment_id", "value": "62a9473a2dca46b29ccf17577fcf42d7" }
+  ],
+  "item": [
+    {
+      "name": "Fortnite-API.com (Public Catalog & Shop)",
+      "item": [
+        {
+          "name": "GET Daily Item Shop",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "{{fortnite_api_key}}", "disabled": true }],
+            "url": "{{fortnite_api_base}}/shop?language={{language}}&responseFlags=4"
+          }
+        },
+        {
+          "name": "GET Battle Royale Cosmetics Catalog",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "{{fortnite_api_key}}", "disabled": true }],
+            "url": "{{fortnite_api_base}}/cosmetics/br?language={{language}}&responseFlags=4"
+          }
+        },
+        {
+          "name": "GET New Patch Cosmetics",
+          "request": {
+            "method": "GET",
+            "url": "{{fortnite_api_base}}/cosmetics/new?language={{language}}"
+          }
+        },
+        {
+          "name": "GET Island Map & BR Lobby News",
+          "request": {
+            "method": "GET",
+            "url": "https://fortnite-api.com/v1/map?language={{language}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Epic Games Official Services (Authenticated)",
+      "item": [
+        {
+          "name": "GET Calendar Season & Event Timeline",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{epic_eg1_token}}" }],
+            "url": "https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/calendar/v1/timeline"
+          }
+        },
+        {
+          "name": "GET LockerService v4 Active Loadout Group",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{eos_access_token}}" }],
+            "url": "https://fngw-svc-gc-livefn.ol.epicgames.com/api/locker/v4/{{deployment_id}}/account/{{epic_account_id}}/items"
+          }
+        },
+        {
+          "name": "PUT LockerService v4 Equip Active Loadout",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{eos_access_token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"loadouts\": {}\n}"
+            },
+            "url": "https://fngw-svc-gc-livefn.ol.epicgames.com/api/locker/v4/{{deployment_id}}/account/{{epic_account_id}}/active-loadout-group"
+          }
+        },
+        {
+          "name": "GET Habanero Ranked Tracks",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{epic_eg1_token}}" }],
+            "url": "https://fn-service-habanero-live-public.ogs.live.on.epicgames.com/api/v1/games/fortnite/trackprogress/{{epic_account_id}}"
+          }
+        },
+        {
+          "name": "GET StatsProxy v2 Combat Telemetry",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{epic_eg1_token}}" }],
+            "url": "https://statsproxy-public-service-live.ol.epicgames.com/statsproxy/api/statsv2/account/{{epic_account_id}}"
+          }
+        }
+      ]
+    }
+  ]
+}
