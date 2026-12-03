@@ -4,7 +4,7 @@ pkgver=0.3.0
 pkgrel=1
 pkgdesc="DripKit — Open-source Fortnite Locker, Combo Studio, Item Shop, Cloud Sync & Wayland Wallpaper Widget"
 arch=('x86_64')
-url="https://github.com/vaultpulse/vaultpulse"
+url="https://github.com/fitzgibbonslalit-coder/dripkit"
 license=('MIT')
 depends=(
   'webkit2gtk-4.1'

@@ -75,6 +75,6 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'DripKit v__VERSION__'
           releaseBody: 'Automated Linux & Windows release bundles for DripKit.'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
