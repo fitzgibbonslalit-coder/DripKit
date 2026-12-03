@@ -1,4 +1,4 @@
-use crate::fortnite_api::{build_http_client, fetch_br_catalog};
+use crate::fortnite_api::{build_http_client, fetch_br_catalog_arc};
 use crate::models::{
     EpicAccountSummary, EpicDeviceCodeSession, EpicPollStatus, EpicSyncResult,
 };
@@ -38,11 +38,16 @@ struct CachedEosSession {
 }
 
 static SESSION_MEM_CACHE: OnceLock<Mutex<Option<ActiveEpicSession>>> = OnceLock::new();
+static SESSION_REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static EOS_MEM_CACHE: OnceLock<Mutex<Option<CachedEosSession>>> = OnceLock::new();
 static APP_TOKEN_CACHE: OnceLock<Mutex<Option<(String, i64)>>> = OnceLock::new();
 
 fn session_lock() -> &'static Mutex<Option<ActiveEpicSession>> {
     SESSION_MEM_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn session_refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    SESSION_REFRESH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 fn eos_session_lock() -> &'static Mutex<Option<CachedEosSession>> {
@@ -60,6 +65,31 @@ pub fn invalidate_epic_session_cache() {
     if let Ok(mut guard) = eos_session_lock().lock() {
         *guard = None;
     }
+}
+
+pub fn invalidate_app_client_token_cache() {
+    if let Ok(mut guard) = app_token_lock().lock() {
+        *guard = None;
+    }
+}
+
+fn store_session_in_mem(access_token: &str, account_id: &str, display_name: &str, expires_in: Option<i64>) {
+    let now = Utc::now().timestamp();
+    let session = ActiveEpicSession {
+        access_token: access_token.to_string(),
+        account_id: account_id.to_string(),
+        display_name: display_name.to_string(),
+        expires_at: now + expires_in.unwrap_or(7200).max(300),
+    };
+    if let Ok(mut guard) = session_lock().lock() {
+        *guard = Some(session);
+    }
+}
+
+fn current_ui_is_ru() -> bool {
+    storage::load_user_state()
+        .map(|s| s.settings.language.eq_ignore_ascii_case("ru"))
+        .unwrap_or(true)
 }
 
 /// Direct Auth Code URL for fortniteAndroidGameClient (Heroic / Legendary method — works on 100% of accounts)
@@ -166,18 +196,14 @@ fn epic_auth_file_path() -> Result<PathBuf, String> {
 
 fn save_device_auth_secure(auth: &SavedDeviceAuth) -> Result<(), String> {
     let path = epic_auth_file_path()?;
-    storage::write_json_atomic(&path, auth)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    storage::write_secret_json_secure(&path, auth)
 }
 
 fn load_device_auth() -> Option<SavedDeviceAuth> {
     let path = epic_auth_file_path().ok()?;
-    storage::read_json::<SavedDeviceAuth>(&path).ok().flatten()
+    storage::read_secret_json_secure::<SavedDeviceAuth>(&path)
+        .ok()
+        .flatten()
 }
 
 /// Extracts a 32-char hex authorizationCode from raw code, pasted JSON, or redirect URL.
@@ -187,7 +213,6 @@ pub fn extract_authorization_code(raw: &str) -> Option<String> {
         return None;
     }
 
-    // 1. Pasted full JSON from epicgames.com/id/api/redirect
     if trimmed.starts_with('{') {
         if let Ok(parsed) = serde_json::from_str::<RedirectJsonPaste>(trimmed) {
             if let Some(code) = parsed.authorization_code {
@@ -207,7 +232,6 @@ pub fn extract_authorization_code(raw: &str) -> Option<String> {
         }
     }
 
-    // 2. Pasted URL containing ?code=...
     if let Some(idx) = trimmed.find("code=") {
         let rest = &trimmed[idx + 5..];
         let end = rest
@@ -218,7 +242,6 @@ pub fn extract_authorization_code(raw: &str) -> Option<String> {
         }
     }
 
-    // 3. Raw 32-char alphanumeric code
     if trimmed.len() >= 20 && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Some(trimmed.to_string());
     }
@@ -263,8 +286,13 @@ pub async fn login_with_authorization_code(
     raw_input: &str,
     language: &str,
 ) -> Result<EpicSyncResult, String> {
+    let ru = language.eq_ignore_ascii_case("ru");
     let code = extract_authorization_code(raw_input).ok_or_else(|| {
-        "Не удалось распознать код. Скопируй authorizationCode (32 символа) или весь JSON со страницы Epic.".to_string()
+        if ru {
+            "Не удалось распознать код. Скопируй authorizationCode (32 символа) или весь JSON со страницы Epic.".to_string()
+        } else {
+            "Could not parse authorization code. Paste the 32-character authorizationCode or full JSON from Epic.".to_string()
+        }
     })?;
 
     let client = build_http_client()?;
@@ -278,27 +306,48 @@ pub async fn login_with_authorization_code(
         ])
         .send()
         .await
-        .map_err(|e| format!("Ошибка соединения с Epic OAuth: {e}"))?;
+        .map_err(|e| {
+            if ru {
+                format!("Ошибка соединения с Epic OAuth: {e}")
+            } else {
+                format!("Failed to connect to Epic OAuth: {e}")
+            }
+        })?;
 
     if !resp.status().is_success() {
         let err_body = resp.json::<EpicErrorResp>().await.ok();
         let msg = err_body
             .and_then(|e| e.error_message)
-            .unwrap_or_else(|| "Код устарел или уже был использован — открой ссылку и возьми свежий код.".to_string());
+            .unwrap_or_else(|| {
+                if ru {
+                    "Код устарел или уже был использован — открой ссылку и возьми свежий код.".to_string()
+                } else {
+                    "Authorization code expired or already used — open login again for a fresh code.".to_string()
+                }
+            });
         return Err(msg);
     }
 
-    let tok: TokenResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("Ошибка чтения токена Epic: {e}"))?;
+    let tok: TokenResponse = resp.json().await.map_err(|e| {
+        if ru {
+            format!("Ошибка чтения токена Epic: {e}")
+        } else {
+            format!("Failed to parse Epic token response: {e}")
+        }
+    })?;
 
-    let account_id = tok
-        .account_id
-        .ok_or_else(|| "Epic не вернул account_id".to_string())?;
+    let account_id = tok.account_id.ok_or_else(|| {
+        if ru {
+            "Epic не вернул account_id".to_string()
+        } else {
+            "Epic response did not include account_id".to_string()
+        }
+    })?;
     let display_name = tok
         .display_name
         .unwrap_or_else(|| "Fortnite Player".to_string());
+
+    store_session_in_mem(&tok.access_token, &account_id, &display_name, tok.expires_in);
 
     try_create_and_save_device_auth(
         &client,
@@ -356,7 +405,7 @@ pub async fn start_device_code_login() -> Result<EpicDeviceCodeSession, String> 
         user_code: dev.user_code,
         verification_uri_complete: dev.verification_uri_complete,
         expires_in: dev.expires_in.unwrap_or(600),
-        interval: 3, // Poll sequentially every 3.5s without overlap
+        interval: 3,
     })
 }
 
@@ -364,6 +413,7 @@ pub async fn poll_device_code_login(
     device_code: &str,
     language: &str,
 ) -> Result<EpicPollStatus, String> {
+    let ru = language.eq_ignore_ascii_case("ru");
     let client = build_http_client()?;
 
     let resp = client
@@ -388,7 +438,13 @@ pub async fn poll_device_code_login(
         }
         let msg = err_body
             .and_then(|e| e.error_message)
-            .unwrap_or_else(|| "Код активации истёк или отклонён сервером Epic.".to_string());
+            .unwrap_or_else(|| {
+                if ru {
+                    "Код активации истёк или отклонён сервером Epic.".to_string()
+                } else {
+                    "Activation code expired or was rejected by Epic.".to_string()
+                }
+            });
         return Ok(EpicPollStatus::Expired { message: msg });
     }
 
@@ -397,7 +453,7 @@ pub async fn poll_device_code_login(
         .await
         .map_err(|e| format!("Failed to parse Epic user token: {e}"))?;
 
-    let (final_token, account_id, display_name) =
+    let (final_token, account_id, display_name, expires_in) =
         match upgrade_to_android_and_save_device_auth(&client, &switch_tok).await {
             Ok(upgraded) => upgraded,
             Err(_) => {
@@ -417,9 +473,11 @@ pub async fn poll_device_code_login(
                     SWITCH_BASIC,
                 )
                 .await;
-                (switch_tok.access_token, acc, disp)
+                (switch_tok.access_token, acc, disp, switch_tok.expires_in)
             }
         };
+
+    store_session_in_mem(&final_token, &account_id, &display_name, expires_in);
 
     let sync_res =
         fetch_and_map_athena_locker(&client, &final_token, &account_id, &display_name, language)
@@ -431,7 +489,7 @@ pub async fn poll_device_code_login(
 async fn upgrade_to_android_and_save_device_auth(
     client: &reqwest::Client,
     switch_tok: &TokenResponse,
-) -> Result<(String, String, String), String> {
+) -> Result<(String, String, String, Option<i64>), String> {
     let ex_resp = client
         .get(EXCHANGE_URL)
         .bearer_auth(&switch_tok.access_token)
@@ -474,7 +532,7 @@ async fn upgrade_to_android_and_save_device_auth(
     )
     .await;
 
-    Ok((and_tok.access_token, account_id, display_name))
+    Ok((and_tok.access_token, account_id, display_name, and_tok.expires_in))
 }
 
 pub async fn get_valid_epic_session() -> Result<ActiveEpicSession, String> {
@@ -487,8 +545,24 @@ pub async fn get_valid_epic_session() -> Result<ActiveEpicSession, String> {
         }
     }
 
-    let saved = load_device_auth()
-        .ok_or_else(|| "Сессия Epic не найдена — войди через кнопку Epic Games сверху.".to_string())?;
+    let _refresh_guard = session_refresh_lock().lock().await;
+    let now = Utc::now().timestamp();
+    if let Ok(guard) = session_lock().lock() {
+        if let Some(ref s) = *guard {
+            if s.expires_at - 120 > now && s.access_token.starts_with("eg1~") {
+                return Ok(s.clone());
+            }
+        }
+    }
+
+    let ru = current_ui_is_ru();
+    let saved = load_device_auth().ok_or_else(|| {
+        if ru {
+            "Сессия Epic не найдена — войди через кнопку Epic Games сверху.".to_string()
+        } else {
+            "Epic session not found — please sign in via the Epic Games button.".to_string()
+        }
+    })?;
 
     let client = build_http_client()?;
     let resp = client
@@ -503,10 +577,28 @@ pub async fn get_valid_epic_session() -> Result<ActiveEpicSession, String> {
         ])
         .send()
         .await
-        .map_err(|e| format!("Epic OAuth connection failed: {e}"))?;
+        .map_err(|e| {
+            if ru {
+                format!("Нет связи с сервером Epic OAuth: {e}")
+            } else {
+                format!("Epic OAuth connection failed: {e}")
+            }
+        })?;
 
-    if !resp.status().is_success() {
-        return Err("Сессия Epic устарела — войди через Epic Games заново.".to_string());
+    let status = resp.status();
+    if !status.is_success() {
+        if matches!(status.as_u16(), 400 | 401 | 403) {
+            return Err(if ru {
+                "Сессия Epic устарела — войди через Epic Games заново.".to_string()
+            } else {
+                "Epic session expired — please sign in with Epic Games again.".to_string()
+            });
+        }
+        return Err(if ru {
+            format!("Сервер Epic временно недоступен (HTTP {status}). Попробуй через минуту.")
+        } else {
+            format!("Epic OAuth temporarily unavailable (HTTP {status}). Please retry shortly.")
+        });
     }
 
     let tok: TokenResponse = resp.json().await.map_err(|e| e.to_string())?;
@@ -514,7 +606,7 @@ pub async fn get_valid_epic_session() -> Result<ActiveEpicSession, String> {
         access_token: tok.access_token,
         account_id: saved.account_id,
         display_name: tok.display_name.unwrap_or(saved.display_name),
-        expires_at: now + tok.expires_in.unwrap_or(7200),
+        expires_at: now + tok.expires_in.unwrap_or(7200).max(300),
     };
 
     if let Ok(mut guard) = session_lock().lock() {
@@ -529,7 +621,7 @@ async fn request_eos_token(
     eg1_token: &str,
 ) -> Result<TokenResponse, String> {
     let nonce = format!(
-        "vp{:x}",
+        "dk{:x}",
         Utc::now().timestamp_nanos_opt().unwrap_or(987654321)
     );
     let resp = client
@@ -608,7 +700,6 @@ pub async fn get_valid_eos_token(session: &ActiveEpicSession) -> Result<String, 
     let client = build_http_client()?;
     let mut errs: Vec<String> = Vec::new();
 
-    // Step A: Pass the existing signed eg1~ session token directly to EOS Connect (zero extra device_auth sessions!)
     let mut obtained: Option<TokenResponse> = try_eos_connect_with_clients(
         &client,
         &[
@@ -621,7 +712,6 @@ pub async fn get_valid_eos_token(session: &ActiveEpicSession) -> Result<String, 
     )
     .await;
 
-    // Step B: Exchange to fortnitePCGameClient with token_type=eg1
     if obtained.is_none() {
         match create_exchange_code(&client, &session.access_token).await {
             Ok(code) => {
@@ -655,7 +745,6 @@ pub async fn get_valid_eos_token(session: &ActiveEpicSession) -> Result<String, 
         }
     }
 
-    // Step C: Fallback via EAS OAuth v2
     if obtained.is_none() {
         match create_exchange_code(&client, &session.access_token).await {
             Ok(code2) => {
@@ -704,7 +793,11 @@ pub async fn get_valid_eos_token(session: &ActiveEpicSession) -> Result<String, 
     }
 
     let eos_tok = obtained.ok_or_else(|| {
-        format!("Не удалось получить EOS токен: {}", errs.join(" | "))
+        if current_ui_is_ru() {
+            format!("Не удалось получить EOS токен: {}", errs.join(" | "))
+        } else {
+            format!("Failed to acquire EOS token: {}", errs.join(" | "))
+        }
     })?;
 
     let expires_in = eos_tok.expires_in.unwrap_or(3500);
@@ -723,7 +816,7 @@ pub async fn get_valid_eos_token(session: &ActiveEpicSession) -> Result<String, 
 pub async fn resync_saved_epic_locker(language: &str) -> Result<EpicSyncResult, String> {
     let session = get_valid_epic_session().await?;
     let client = build_http_client()?;
-    fetch_and_map_athena_locker(
+    match fetch_and_map_athena_locker(
         &client,
         &session.access_token,
         &session.account_id,
@@ -731,6 +824,22 @@ pub async fn resync_saved_epic_locker(language: &str) -> Result<EpicSyncResult, 
         language,
     )
     .await
+    {
+        Ok(res) => Ok(res),
+        Err(err) if err.contains("HTTP 401") || err.contains("HTTP 403") => {
+            invalidate_epic_session_cache();
+            let fresh = get_valid_epic_session().await?;
+            fetch_and_map_athena_locker(
+                &client,
+                &fresh.access_token,
+                &fresh.account_id,
+                &fresh.display_name,
+                language,
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn fetch_and_map_athena_locker(
@@ -740,6 +849,7 @@ async fn fetch_and_map_athena_locker(
     display_name: &str,
     language: &str,
 ) -> Result<EpicSyncResult, String> {
+    let ru = language.eq_ignore_ascii_case("ru");
     let athena_url =
         format!("{MCP_BASE_URL}/{account_id}/client/QueryProfile?profileId=athena&rvn=-1");
     let athena_resp = client
@@ -748,7 +858,13 @@ async fn fetch_and_map_athena_locker(
         .json(&json!({}))
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса профиля Athena: {e}"))?;
+        .map_err(|e| {
+            if ru {
+                format!("Ошибка запроса профиля Athena: {e}")
+            } else {
+                format!("Athena profile request failed: {e}")
+            }
+        })?;
 
     if !athena_resp.status().is_success() {
         let status = athena_resp.status();
@@ -826,7 +942,7 @@ async fn fetch_and_map_athena_locker(
         }
     }
 
-    let catalog = fetch_br_catalog(language, false).await?;
+    let catalog = fetch_br_catalog_arc(language, false).await?;
     let mut canonical_map: HashMap<String, String> = HashMap::with_capacity(catalog.items.len());
     for c in &catalog.items {
         canonical_map.insert(c.id.to_lowercase(), c.id.clone());
@@ -848,62 +964,59 @@ async fn fetch_and_map_athena_locker(
         synced_count,
     };
 
-    let mut state = storage::load_user_state().unwrap_or_default();
-    let mut merged: HashSet<String> = state.locker_ids.into_iter().collect();
-    for id in &synced_locker_ids {
-        merged.insert(id.clone());
-    }
-    let mut merged_vec: Vec<String> = merged.into_iter().collect();
-    merged_vec.sort();
-    state.locker_ids = merged_vec;
-    state.epic_account = Some(account.clone());
-    let _ = storage::save_user_state(&state);
+    let account_for_state = account.clone();
+    let ids_for_state = synced_locker_ids.clone();
+    let updated_state = storage::update_user_state(move |state| {
+        let mut merged: HashSet<String> = state.locker_ids.drain(..).collect();
+        for id in ids_for_state {
+            merged.insert(id);
+        }
+        let mut merged_vec: Vec<String> = merged.into_iter().collect();
+        merged_vec.sort();
+        state.locker_ids = merged_vec;
+        state.epic_account = Some(account_for_state);
+    })?;
 
     Ok(EpicSyncResult {
         account,
-        synced_locker_ids: state.locker_ids,
+        synced_locker_ids: updated_state.locker_ids,
     })
 }
 
 pub async fn logout_epic_account() -> Result<(), String> {
     if let Some(saved) = load_device_auth() {
-        let client = build_http_client()?;
-        if let Ok(resp) = client
-            .post(OAUTH_TOKEN_URL)
-            .header("Authorization", format!("Basic {}", saved.basic_auth))
-            .form(&[
-                ("grant_type", "device_auth"),
-                ("account_id", saved.account_id.as_str()),
-                ("device_id", saved.device_id.as_str()),
-                ("secret", saved.secret.as_str()),
-            ])
-            .send()
-            .await
-        {
-            if let Ok(tok) = resp.json::<TokenResponse>().await {
-                let del_url = format!(
-                    "https://account-public-service-prod.ol.epicgames.com/account/api/public/account/{}/deviceAuth/{}",
-                    saved.account_id, saved.device_id
-                );
-                let _ = client.delete(&del_url).bearer_auth(&tok.access_token).send().await;
+        if let Ok(client) = build_http_client() {
+            if let Ok(resp) = client
+                .post(OAUTH_TOKEN_URL)
+                .header("Authorization", format!("Basic {}", saved.basic_auth))
+                .form(&[
+                    ("grant_type", "device_auth"),
+                    ("account_id", saved.account_id.as_str()),
+                    ("device_id", saved.device_id.as_str()),
+                    ("secret", saved.secret.as_str()),
+                ])
+                .send()
+                .await
+            {
+                if let Ok(tok) = resp.json::<TokenResponse>().await {
+                    let del_url = format!(
+                        "https://account-public-service-prod.ol.epicgames.com/account/api/public/account/{}/deviceAuth/{}",
+                        saved.account_id, saved.device_id
+                    );
+                    let _ = client.delete(&del_url).bearer_auth(&tok.access_token).send().await;
+                }
             }
         }
     }
 
-    if let Ok(mut guard) = session_lock().lock() {
-        *guard = None;
-    }
-    if let Ok(mut guard) = eos_session_lock().lock() {
-        *guard = None;
-    }
+    invalidate_epic_session_cache();
     if let Ok(path) = epic_auth_file_path() {
         let _ = fs::remove_file(path);
     }
 
-    if let Ok(mut state) = storage::load_user_state() {
+    let _ = storage::update_user_state(|state| {
         state.epic_account = None;
-        let _ = storage::save_user_state(&state);
-    }
+    });
     Ok(())
 }
 

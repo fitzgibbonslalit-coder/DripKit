@@ -1,4 +1,4 @@
-name: Release VaultPulse (Linux & Windows)
+name: Release DripKit (Linux & Windows)
 
 on:
   push:
@@ -45,22 +45,36 @@ jobs:
         with:
           workspaces: |
             ./src-tauri -> target
+            ./crates/vaultpulse-core -> target
             ./crates/vaultpulse-desktop -> target
 
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Verify Rust core unit tests
+        run: cargo test --manifest-path crates/vaultpulse-core/Cargo.toml
+
       - name: Build & stage native desktop widget sidecar
         run: node scripts/prepare-sidecar.mjs --release
+
+      - name: Verify frontend TypeScript & Vite production build
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL || 'https://jmmqzgltmxgyaorcmdsv.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_mUNlc-giIJJSTukhYpRf-g_xXyDZ4AN' }}
+          VITE_DONATION_ALERTS_URL: ${{ vars.VITE_DONATION_ALERTS_URL || 'https://www.donationalerts.com/r/monkeyzxc' }}
+        run: npm run build
 
       - name: Build Tauri bundles & create GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL || 'https://jmmqzgltmxgyaorcmdsv.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_mUNlc-giIJJSTukhYpRf-g_xXyDZ4AN' }}
+          VITE_DONATION_ALERTS_URL: ${{ vars.VITE_DONATION_ALERTS_URL || 'https://www.donationalerts.com/r/monkeyzxc' }}
         with:
           tagName: v__VERSION__
-          releaseName: 'VaultPulse v__VERSION__'
-          releaseBody: 'Automated Linux & Windows builds for VaultPulse.'
+          releaseName: 'DripKit v__VERSION__'
+          releaseBody: 'Automated Linux & Windows release bundles for DripKit.'
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

@@ -79,7 +79,7 @@ export async function exportComboShowcasePng(params: {
   const rightX = 1015;
   ctx.fillStyle = '#00E5FF';
   ctx.font = 'bold 21px "Space Grotesk", system-ui, sans-serif';
-  ctx.fillText('VAULTPULSE • 7-SLOT FORTNITE LOADOUT CARD', rightX, 118);
+  ctx.fillText('DRIPKIT • 7-SLOT FORTNITE LOADOUT CARD', rightX, 118);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '900 52px "Space Grotesk", system-ui, sans-serif';
@@ -158,7 +158,7 @@ export async function exportComboShowcasePng(params: {
 
   ctx.fillStyle = '#64748B';
   ctx.font = '600 17px "Space Grotesk", system-ui, sans-serif';
-  ctx.fillText('VaultPulse • Open-Source Fortnite Locker & Combo Companion', rightX, 1005);
+  ctx.fillText('DripKit • Open-Source Fortnite Locker & Combo Companion', rightX, 1005);
 
   if (action === 'clipboard') {
     await copyPngBlobOrDataUrl(canvas);
@@ -166,7 +166,7 @@ export async function exportComboShowcasePng(params: {
   }
 
   const link = document.createElement('a');
-  link.download = `vaultpulse-combo-${outfit.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+  link.download = `dripkit-combo-${outfit.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
 }

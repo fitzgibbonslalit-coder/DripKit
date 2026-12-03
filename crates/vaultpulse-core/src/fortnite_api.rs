@@ -25,16 +25,18 @@ fn catalog_inflight_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 pub fn build_http_client() -> Result<reqwest::Client, String> {
-    Ok(HTTP_CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent("VaultPulse/0.2.0 (+https://github.com/vaultpulse)")
-                .timeout(Duration::from_secs(30))
-                .pool_max_idle_per_host(12)
-                .build()
-                .expect("Failed to initialize shared HTTP client")
-        })
-        .clone())
+    if let Some(existing) = HTTP_CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = reqwest::Client::builder()
+        .user_agent("DripKit/0.3.0 (+https://github.com/dripkit)")
+        .connect_timeout(Duration::from_secs(7))
+        .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(12)
+        .build()
+        .map_err(|e| format!("Failed to initialize shared HTTP client: {e}"))?;
+    let _ = HTTP_CLIENT.set(built.clone());
+    Ok(HTTP_CLIENT.get().cloned().unwrap_or(built))
 }
 
 fn configured_fortnite_api_key() -> Option<String> {
@@ -266,8 +268,8 @@ pub fn calculate_rarity_stats(history: Option<&[String]>, in_shop_today: bool) -
     for s in raw_dates {
         if let Some(dt) = parse_utc(s) {
             unique_days.insert(dt.format("%Y-%m-%d").to_string());
-        } else if s.len() >= 10 {
-            unique_days.insert(s[..10].to_string());
+        } else if let Some(prefix) = s.get(..10) {
+            unique_days.insert(prefix.to_string());
         }
     }
 
@@ -277,7 +279,7 @@ pub fn calculate_rarity_stats(history: Option<&[String]>, in_shop_today: bool) -
         .filter_map(|d| parse_utc(&format!("{d}T00:00:00Z")))
         .collect();
 
-    if dts.is_empty() {
+    let Some(&latest_dt) = dts.last() else {
         return RarityStats {
             return_gap_days: 0,
             days_since_last_seen: 0,
@@ -288,12 +290,11 @@ pub fn calculate_rarity_stats(history: Option<&[String]>, in_shop_today: bool) -
             recent_history: Vec::new(),
             vault_tier: "exclusive".to_string(),
         };
-    }
+    };
 
     let appearances = dts.len();
     let first_seen = sorted_days.first().cloned();
     let last_seen = sorted_days.last().cloned();
-    let latest_dt = *dts.last().unwrap();
     let days_since_last_seen = if in_shop_today {
         0
     } else {
@@ -468,10 +469,15 @@ pub async fn fetch_shop(language: &str, force_refresh: bool) -> Result<ShopRespo
         }
     };
 
-    let env: ApiEnvelope<RawShopData> = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Fortnite Shop JSON: {e}"))?;
+    let env: ApiEnvelope<RawShopData> = match resp.json().await {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            if let Some(stale) = stale_cached {
+                return Ok(stale);
+            }
+            return Err(format!("Failed to parse Fortnite Shop JSON: {e}"));
+        }
+    };
 
     let raw_entries = env.data.entries.unwrap_or_default();
     let total_entries = raw_entries.len();
@@ -623,10 +629,15 @@ pub async fn fetch_new_cosmetics(
         }
     };
 
-    let env: ApiEnvelope<RawNewData> = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse New Cosmetics JSON: {e}"))?;
+    let env: ApiEnvelope<RawNewData> = match resp.json().await {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            if let Some(stale) = stale_cached {
+                return Ok(stale);
+            }
+            return Err(format!("Failed to parse New Cosmetics JSON: {e}"));
+        }
+    };
 
     let mut items: Vec<CosmeticItem> = env
         .data
@@ -743,10 +754,24 @@ pub async fn fetch_br_catalog_arc(
         }
     };
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read BR Catalog bytes: {e}"))?;
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            let fallback_path = storage::cache_dir()?.join(format!("catalog_{lang}.json"));
+            if let Ok(Ok(Some(stale))) = tokio::task::spawn_blocking(move || {
+                storage::read_json::<CatalogResponse>(&fallback_path)
+            })
+            .await
+            {
+                let arc = Arc::new(stale);
+                if let Ok(mut guard) = catalog_mem_lock().lock() {
+                    guard.insert(lang.to_string(), arc.clone());
+                }
+                return Ok(arc);
+            }
+            return Err(format!("Failed to read BR Catalog bytes: {e}"));
+        }
+    };
 
     let lang_owned = lang.to_string();
     let result = tokio::task::spawn_blocking(move || -> Result<CatalogResponse, String> {
@@ -887,26 +912,67 @@ pub fn cached_icon_path(item_id: &str, url: &str) -> Result<PathBuf, String> {
     Ok(storage::icons_cache_dir()?.join(format!("{safe_prefix}_{hash:016x}.png")))
 }
 
+const MAX_ICON_BYTES: usize = 15 * 1024 * 1024;
+
+pub fn validate_safe_asset_url(raw_url: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|_| "Invalid asset URL".to_string())?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Only HTTPS CDN asset URLs are permitted".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Missing asset URL host".to_string())?
+        .to_ascii_lowercase();
+    let allowed = host == "fortnite-api.com"
+        || host.ends_with(".fortnite-api.com")
+        || host.ends_with(".epicgames.com")
+        || host.ends_with(".unrealengine.com")
+        || host.ends_with(".ytimg.com")
+        || host.ends_with(".supabase.co");
+    if !allowed {
+        return Err(format!("Disallowed asset host: {host}"));
+    }
+    Ok(parsed)
+}
+
 /// Downloads and caches any Fortnite PNG/WebP URL keyed by deterministic URL hash so
 /// smallIcon, featured (1024x1024), renderImages, and Edit Style variants never collide.
 pub async fn fetch_icon_cached(item_id: &str, url: &str) -> Result<PathBuf, String> {
-    let path = cached_icon_path(item_id, url)?;
+    let validated = validate_safe_asset_url(url)?;
+    let path = cached_icon_path(item_id, validated.as_str())?;
     if path.exists() {
         return Ok(path);
     }
     let client = build_http_client()?;
-    let resp = client
-        .get(url)
+    let mut resp = client
+        .get(validated)
         .send()
         .await
         .map_err(|e| format!("Icon download error: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("Icon HTTP {}", resp.status()));
     }
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("png.tmp");
-    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    let _ = fs::rename(&tmp, &path);
+    if let Some(len) = resp.content_length() {
+        if len > MAX_ICON_BYTES as u64 {
+            return Err("Icon payload exceeds 15 MB limit".to_string());
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_ICON_BYTES {
+            return Err("Icon stream exceeded 15 MB limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    if buf.is_empty() {
+        return Err("Empty icon response".to_string());
+    }
+    let tmp = storage::next_temp_path(&path);
+    if let Err(e) = fs::write(&tmp, &buf) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    storage::commit_temp_file(&tmp, &path)?;
     Ok(path)
 }
 
@@ -1038,8 +1104,7 @@ async fn ensure_indexed_catalog(language: &str) -> Result<Arc<IndexedCatalog>, S
             let styles_count = item
                 .variants
                 .iter()
-                .map(|v| v.options.len() as u16)
-                .sum::<u16>();
+                .fold(0u16, |acc, v| acc.saturating_add(v.options.len().min(u16::MAX as usize) as u16));
             let chapter_num = item
                 .chapter
                 .as_deref()

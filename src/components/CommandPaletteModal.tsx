@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Compass,
+  HeartHandshake,
   RefreshCw,
   Search,
   ShoppingBag,
@@ -14,6 +15,8 @@ import {
 import type { CosmeticItem, EpicFriendItem, Language, ShopItem } from '../types/fortnite';
 import type { HubTab } from './HubView';
 import { getCosmeticSmallThumb, getRarityTheme } from '../utils/rarityVisuals';
+import { DONATION_ALERTS_URL } from '../utils/supabaseClient';
+import { openExternalUrl } from '../utils/tauriBridge';
 import { ModalDialog } from './ui/ModalDialog';
 
 interface CommandPaletteModalProps {
@@ -47,6 +50,7 @@ export function CommandPaletteModal({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const ru = lang === 'ru';
 
@@ -120,6 +124,16 @@ export function CommandPaletteModal({
         badge: 'SYNC',
         action: () => onRefreshAll(),
       },
+      {
+        kind: 'nav',
+        id: 'act-donate',
+        title: ru ? 'Поддержать проект на DonationAlerts' : 'Support Developer on DonationAlerts',
+        subtitle: DONATION_ALERTS_URL,
+        badge: 'SUPPORT',
+        action: () => {
+          void openExternalUrl(DONATION_ALERTS_URL);
+        },
+      },
     ];
     const navItems = allNavItems.filter(
       (n) =>
@@ -169,12 +183,16 @@ export function CommandPaletteModal({
         shopEntry: shopById.get(item.id),
       }));
 
-    return [...navItems.slice(0, q ? 4 : 7), ...matchedFriends, ...matchedCosmetics];
+    return [...navItems.slice(0, q ? 5 : 8), ...matchedFriends, ...matchedCosmetics];
   }, [query, ru, friends, shopItems, lockerItems, shopById, onNavigateTab, onRefreshAll]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    rowRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx]);
 
   const executeEntry = (entry: PaletteEntry) => {
     if (entry.kind === 'nav') {
@@ -189,7 +207,7 @@ export function CommandPaletteModal({
 
   return (
     <ModalDialog
-      ariaLabel={ru ? 'Быстрый поиск команд и предметов' : 'Command Palette'}
+      ariaLabel={ru ? 'Быстрый поиск команд и предметов DripKit' : 'DripKit Command Palette'}
       maxWidthClass="max-w-xl"
       topAligned
       onClose={onClose}
@@ -232,6 +250,7 @@ export function CommandPaletteModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label={ru ? 'Закрыть' : 'Close'}
             className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -258,12 +277,18 @@ export function CommandPaletteModal({
                           ? Calendar
                           : entry.id === 'act-refresh'
                             ? RefreshCw
-                            : entry.id === 'nav-locker'
-                              ? Compass
-                              : Sparkles;
+                            : entry.id === 'act-donate'
+                              ? HeartHandshake
+                              : entry.id === 'nav-locker'
+                                ? Compass
+                                : Sparkles;
+                const isSupport = entry.id === 'act-donate';
                 return (
                   <button
                     key={entry.id}
+                    ref={(el) => {
+                      rowRefs.current[idx] = el;
+                    }}
                     type="button"
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => executeEntry(entry)}
@@ -275,7 +300,9 @@ export function CommandPaletteModal({
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-8 h-8 rounded-lg bg-[#0B0E14] border border-[#283040] flex items-center justify-center shrink-0">
-                        <Icon className="w-4 h-4 text-[#00E5FF]" />
+                        <Icon
+                          className={`w-4 h-4 ${isSupport ? 'text-[#FF7B1C]' : 'text-[#00E5FF]'}`}
+                        />
                       </div>
                       <div className="min-w-0">
                         <div className="font-display text-xs font-bold text-white truncate">
@@ -295,6 +322,9 @@ export function CommandPaletteModal({
                 return (
                   <button
                     key={entry.id}
+                    ref={(el) => {
+                      rowRefs.current[idx] = el;
+                    }}
                     type="button"
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => executeEntry(entry)}
@@ -318,7 +348,7 @@ export function CommandPaletteModal({
                       </div>
                     </div>
                     <span className="px-2 py-0.5 rounded bg-[#FF7B1C] text-[#0B0D11] font-mono text-[10px] font-bold">
-                      ⚔️ VS
+                      VS
                     </span>
                   </button>
                 );
@@ -328,6 +358,9 @@ export function CommandPaletteModal({
               return (
                 <button
                   key={entry.id}
+                  ref={(el) => {
+                    rowRefs.current[idx] = el;
+                  }}
                   type="button"
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => executeEntry(entry)}

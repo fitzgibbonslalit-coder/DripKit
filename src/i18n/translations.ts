@@ -29,8 +29,8 @@ export const translations = {
     openInHub: 'Открыть в хабе',
     emptyLockerWidgetTitle: 'Добавь свои скины в гардероб',
     emptyLockerWidgetDesc:
-      'Тогда виджет сам найдёт вещи из сегодняшнего магазина, которые идеально подходят по цветам к твоим скинам.',
-    addStarterSkins: 'Добавить популярные скины (тест)',
+      'Тогда DripKit сам найдёт вещи из сегодняшнего магазина, которые идеально подходят по цветам к твоим скинам.',
+    addStarterSkins: 'Добавить популярные скины',
     openLockerBtn: 'Открыть гардероб',
     matchesSkin: 'Подходит к',
 
@@ -83,7 +83,7 @@ export const translations = {
 
     // Combo Studio
     comboTitle: 'Подбор комбо по цветовой палитре',
-    comboSubtitle: 'CIELAB анализ доминирующих цветов иконок — без логина и античита',
+    comboSubtitle: 'CIELAB анализ доминирующих цветов иконок — без античита и риска для аккаунта',
     comboSourceLocker: 'Мои скины',
     comboSourceShop: 'Скины из шопа',
     comboPickOutfit: 'Выбери скин для сборки комбо',
@@ -117,7 +117,7 @@ export const translations = {
     daysShort: 'дн.',
 
     // Settings
-    settingsTitle: 'Настройки VaultPulse',
+    settingsTitle: 'Настройки DripKit',
     settingsLang: 'Язык интерфейса и API Fortnite',
     settingsStartMode: 'Режим при запуске ПК',
     startWidget: 'Компактный виджет',
@@ -136,10 +136,10 @@ export const translations = {
     hyprlandDesc: 'Добавь эти правила в ~/.config/hypr/hyprland.conf, чтобы виджет красиво плавал в углу экрана:',
     copySnippet: 'Скопировать',
     copied: 'Скопировано!',
-    quitApp: 'Полностью выйти из VaultPulse',
+    quitApp: 'Полностью выйти из DripKit',
   },
   en: {
-    appTagline: 'Fortnite Shop, Rarity & Color Combo Widget',
+    appTagline: 'Fortnite Shop, Rarity & Color Combo Companion',
     shopResetIn: 'Shop resets in',
     expandHub: 'Open Full Hub',
     collapseWidget: 'Widget Mode',
@@ -165,7 +165,7 @@ export const translations = {
     openInHub: 'Open in Hub',
     emptyLockerWidgetTitle: 'Add skins to your Locker',
     emptyLockerWidgetDesc:
-      'VaultPulse will automatically highlight items in today’s shop that color-match skins you already own.',
+      'DripKit will automatically highlight items in today’s shop that color-match skins you already own.',
     addStarterSkins: 'Add popular starter skins',
     openLockerBtn: 'Open Locker',
     matchesSkin: 'Matches',
@@ -246,7 +246,7 @@ export const translations = {
     modalNoShopHistory: 'No standard Item Shop history (Battle Pass / Promo / Exclusive).',
     daysShort: 'd',
 
-    settingsTitle: 'VaultPulse Settings',
+    settingsTitle: 'DripKit Settings',
     settingsLang: 'Interface & Fortnite API Language',
     settingsStartMode: 'On System Startup',
     startWidget: 'Compact Widget',
@@ -265,7 +265,7 @@ export const translations = {
     hyprlandDesc: 'Add these rules to ~/.config/hypr/hyprland.conf for a sleek floating desktop widget:',
     copySnippet: 'Copy Rules',
     copied: 'Copied!',
-    quitApp: 'Quit VaultPulse Completely',
+    quitApp: 'Quit DripKit Completely',
   },
 } as const;
 

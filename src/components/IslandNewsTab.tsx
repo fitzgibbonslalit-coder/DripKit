@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Calendar,
   Clock,
   Compass,
@@ -21,10 +22,15 @@ interface IslandNewsTabProps {
   lang: Language;
   payload: IslandNewsPayload | null;
   loading: boolean;
+  error?: string | null;
   onRefresh: () => void;
 }
 
-function formatCountdownDHMS(targetIso: string | null | undefined, nowMs: number, ru: boolean): string {
+function formatCountdownDHMS(
+  targetIso: string | null | undefined,
+  nowMs: number,
+  ru: boolean
+): string {
   if (!targetIso) return '—';
   const targetMs = Date.parse(targetIso);
   if (!Number.isFinite(targetMs)) return '—';
@@ -56,6 +62,7 @@ export const IslandNewsTab = memo(function IslandNewsTab({
   lang,
   payload,
   loading,
+  error,
   onRefresh,
 }: IslandNewsTabProps) {
   const [showLabels, setShowLabels] = useState(true);
@@ -99,8 +106,33 @@ export const IslandNewsTab = memo(function IslandNewsTab({
 
   if (!payload && loading) {
     return (
-      <div className="flex-1 flex items-center justify-center">
+      <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-400">
         <Loader2 className="w-8 h-8 animate-spin text-[#00E5FF]" />
+        <span className="font-display text-xs uppercase tracking-wider">
+          {ru ? 'Загружаем карту острова и новости...' : 'Loading island map & announcements...'}
+        </span>
+      </div>
+    );
+  }
+
+  if (!payload && error) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <AlertCircle className="w-8 h-8 text-rose-400" />
+        <div className="max-w-md space-y-1">
+          <div className="font-display text-sm font-bold uppercase text-white">
+            {ru ? 'Не удалось загрузить карту и новости' : 'Failed to load Island Map & News'}
+          </div>
+          <div className="text-xs text-slate-400">{error}</div>
+        </div>
+        <button
+          type="button"
+          onClick={handleRefreshAll}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00E5FF] text-[#0B0D11] font-display text-xs font-bold uppercase cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          {ru ? 'Повторить' : 'Retry'}
+        </button>
       </div>
     );
   }
@@ -245,163 +277,170 @@ export const IslandNewsTab = memo(function IslandNewsTab({
 
       {/* BOTTOM 2-COLUMN MAP + LOBBY NEWS */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-3.5 overflow-hidden">
-      {/* LEFT: INTERACTIVE CURRENT SEASON ISLAND MAP */}
-      <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 flex flex-col gap-2.5 min-h-0 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <Compass className="w-4 h-4 text-[#00E5FF]" />
-            <span className="font-display text-xs font-bold uppercase tracking-wider text-white">
-              {ru ? 'КАРТА ОСТРОВА FORTNITE' : 'CURRENT BATTLE ROYALE ISLAND'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowLabels((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg font-display text-[10px] font-bold uppercase border cursor-pointer ${
-                showLabels
-                  ? 'bg-[#00E5FF] border-[#00E5FF] text-[#0B0D11]'
-                  : 'bg-[#10131A] border-[#283040] text-slate-300'
-              }`}
-            >
-              {showLabels ? (ru ? 'ЛОКАЦИИ: ВКЛ' : 'POIS: ON') : ru ? 'БЕЗ НАДПИСЕЙ' : 'BLANK'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(1, +(z - 0.5).toFixed(1)))}
-              className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <span className="text-[11px] font-mono text-slate-400 w-9 text-center">{zoom}x</span>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.5).toFixed(1)))}
-              className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRefreshAll}
-              className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00E5FF]' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 min-h-0 rounded-xl bg-[#0B0E14] border border-[#283040] overflow-auto flex items-center justify-center p-2">
-          {mapSrc ? (
-            <img
-              src={mapSrc}
-              alt="Fortnite Map"
-              decoding="async"
-              onError={(e) => {
-                if (rawMapUrl && e.currentTarget.src !== rawMapUrl) {
-                  e.currentTarget.src = rawMapUrl;
-                }
-              }}
-              style={{
-                width: `${zoom * 100}%`,
-                maxWidth: zoom === 1 ? '100%' : 'none',
-                maxHeight: zoom === 1 ? '100%' : 'none',
-              }}
-              className="object-contain rounded-lg transition-all duration-150"
-            />
-          ) : (
-            <span className="text-xs text-slate-500">
-              {ru ? 'Карта загружается...' : 'Loading island map...'}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* RIGHT: LIVE IN-GAME NEWS + POI DIRECTORY */}
-      <div className="flex flex-col gap-3.5 min-h-0 overflow-y-auto pr-1">
-        {/* Live Battle Royale News */}
-        <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <Newspaper className="w-4 h-4 text-[#FF7B1C]" />
-            <span className="font-display text-xs font-bold uppercase tracking-wider text-white">
-              {ru ? 'НОВОСТИ ЛОББИ КОРОЛЕВСКОЙ БИТВЫ' : 'LIVE BATTLE ROYALE LOBBY NEWS'}
-            </span>
-          </div>
-
-          {(payload?.news.length ?? 0) === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-500">
-              {ru ? 'Новостей сейчас нет' : 'No active announcements'}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {payload!.news.map((n) => (
-                <div
-                  key={n.id}
-                  className="rounded-lg bg-[#10131A] border border-[#283040] overflow-hidden grid grid-cols-1 sm:grid-cols-[150px_1fr]"
-                >
-                  {n.image && (
-                    <img
-                      src={toCachedImgUrl(n.id, n.image)}
-                      alt={n.title}
-                      decoding="async"
-                      onError={(e) => {
-                        if (n.image && e.currentTarget.src !== n.image) e.currentTarget.src = n.image;
-                      }}
-                      className="w-full h-28 sm:h-full object-cover bg-[#0B0E14]"
-                    />
-                  )}
-                  <div className="p-3 space-y-1">
-                    {n.tabTitle && (
-                      <span className="text-[10px] font-display font-bold uppercase text-[#FF7B1C]">
-                        {n.tabTitle}
-                      </span>
-                    )}
-                    <div className="font-display text-xs font-bold uppercase text-white">
-                      {n.title}
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-relaxed line-clamp-3">
-                      {n.body}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Named POIs List */}
-        {(payload?.pois.length ?? 0) > 0 && (
-          <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-[#00E676]" />
-                {ru ? 'ИМЕННЫЕ ЛОКАЦИИ СЕЗОНА' : 'NAMED ISLAND POIS'} ({payload!.pois.length})
+        {/* LEFT: INTERACTIVE CURRENT SEASON ISLAND MAP */}
+        <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 flex flex-col gap-2.5 min-h-0 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <Compass className="w-4 h-4 text-[#00E5FF]" />
+              <span className="font-display text-xs font-bold uppercase tracking-wider text-white">
+                {ru ? 'КАРТА ОСТРОВА FORTNITE' : 'CURRENT BATTLE ROYALE ISLAND'}
               </span>
-              <div className="relative w-44">
-                <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={poiQuery}
-                  onChange={(e) => setPoiQuery(e.target.value)}
-                  placeholder={ru ? 'Локация...' : 'Search POI...'}
-                  className="w-full pl-7 pr-2 py-1 rounded bg-[#10131A] border border-[#283040] text-[11px] text-white"
-                />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowLabels((v) => !v)}
+                className={`px-2.5 py-1 rounded-lg font-display text-[10px] font-bold uppercase border cursor-pointer ${
+                  showLabels
+                    ? 'bg-[#00E5FF] border-[#00E5FF] text-[#0B0D11]'
+                    : 'bg-[#10131A] border-[#283040] text-slate-300'
+                }`}
+              >
+                {showLabels ? (ru ? 'ЛОКАЦИИ: ВКЛ' : 'POIS: ON') : ru ? 'БЕЗ НАДПИСЕЙ' : 'BLANK'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(1, +(z - 0.5).toFixed(1)))}
+                className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] font-mono text-slate-400 w-9 text-center">{zoom}x</span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.5).toFixed(1)))}
+                className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefreshAll}
+                className="p-1 rounded-lg bg-[#10131A] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00E5FF]' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 rounded-xl bg-[#0B0E14] border border-[#283040] overflow-auto flex items-center justify-center p-2">
+            {mapSrc ? (
+              <img
+                src={mapSrc}
+                alt="Fortnite Map"
+                decoding="async"
+                onError={(e) => {
+                  if (rawMapUrl && e.currentTarget.src !== rawMapUrl) {
+                    e.currentTarget.src = rawMapUrl;
+                  }
+                }}
+                style={{
+                  width: `${zoom * 100}%`,
+                  maxWidth: zoom === 1 ? '100%' : 'none',
+                  maxHeight: zoom === 1 ? '100%' : 'none',
+                }}
+                className="object-contain rounded-lg transition-all duration-150"
+              />
+            ) : (
+              <div className="flex flex-col items-center gap-2 text-xs text-slate-500">
+                <span>{ru ? 'Изображение карты недоступно' : 'Island map image unavailable'}</span>
+                <button
+                  type="button"
+                  onClick={handleRefreshAll}
+                  className="px-3 py-1 rounded-lg bg-[#161B24] border border-[#283040] text-slate-200 hover:border-[#00E5FF]/55 cursor-pointer"
+                >
+                  {ru ? 'Обновить' : 'Refresh'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT: LIVE IN-GAME NEWS + POI DIRECTORY */}
+        <div className="flex flex-col gap-3.5 min-h-0 overflow-y-auto pr-1">
+          {/* Live Battle Royale News */}
+          <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Newspaper className="w-4 h-4 text-[#FF7B1C]" />
+              <span className="font-display text-xs font-bold uppercase tracking-wider text-white">
+                {ru ? 'НОВОСТИ ЛОББИ КОРОЛЕВСКОЙ БИТВЫ' : 'LIVE BATTLE ROYALE LOBBY NEWS'}
+              </span>
+            </div>
+
+            {(payload?.news.length ?? 0) === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">
+                {ru ? 'Новостей сейчас нет' : 'No active announcements'}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {payload!.news.map((n) => (
+                  <div
+                    key={n.id}
+                    className="rounded-lg bg-[#10131A] border border-[#283040] overflow-hidden grid grid-cols-1 sm:grid-cols-[150px_1fr]"
+                  >
+                    {n.image && (
+                      <img
+                        src={toCachedImgUrl(n.id, n.image)}
+                        alt={n.title}
+                        decoding="async"
+                        onError={(e) => {
+                          if (n.image && e.currentTarget.src !== n.image) e.currentTarget.src = n.image;
+                        }}
+                        className="w-full h-28 sm:h-full object-cover bg-[#0B0E14]"
+                      />
+                    )}
+                    <div className="p-3 space-y-1">
+                      {n.tabTitle && (
+                        <span className="text-[10px] font-display font-bold uppercase text-[#FF7B1C]">
+                          {n.tabTitle}
+                        </span>
+                      )}
+                      <div className="font-display text-xs font-bold uppercase text-white">
+                        {n.title}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed line-clamp-3">
+                        {n.body}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Named POIs List */}
+          {(payload?.pois.length ?? 0) > 0 && (
+            <div className="rounded-xl bg-[#161B24] border border-[#283040] p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#00E676]" />
+                  {ru ? 'ИМЕННЫЕ ЛОКАЦИИ СЕЗОНА' : 'NAMED ISLAND POIS'} ({payload!.pois.length})
+                </span>
+                <div className="relative w-44">
+                  <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={poiQuery}
+                    onChange={(e) => setPoiQuery(e.target.value)}
+                    placeholder={ru ? 'Локация...' : 'Search POI...'}
+                    className="w-full pl-7 pr-2 py-1 rounded bg-[#10131A] border border-[#283040] text-[11px] text-white"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {filteredPois.map((poi) => (
+                  <span
+                    key={poi.id}
+                    className="px-2.5 py-1 rounded-md bg-[#10131A] border border-[#283040] font-display text-[11px] font-semibold text-slate-200"
+                  >
+                    {poi.name}
+                  </span>
+                ))}
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {filteredPois.map((poi) => (
-                <span
-                  key={poi.id}
-                  className="px-2.5 py-1 rounded-md bg-[#10131A] border border-[#283040] font-display text-[11px] font-semibold text-slate-200"
-                >
-                  {poi.name}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
       </div>
     </div>
   );

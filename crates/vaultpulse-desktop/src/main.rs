@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    println!("On Windows, VaultPulse pins natively via Win32 HWND_BOTTOM inside the main binary.");
+    println!("On Windows, DripKit pins natively via Win32 HWND_BOTTOM inside the main binary.");
 }
 
 #[cfg(target_os = "linux")]
@@ -361,10 +361,21 @@ mod linux_widget {
 
     fn spawn_fetch(tx: mpsc::Sender<WorkerMsg>, lang: String, force: bool) {
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap();
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::DataLoaded {
+                        shop: Err(format!("Runtime init failed: {e}")),
+                        new_items: Err(format!("Runtime init failed: {e}")),
+                        matches: Vec::new(),
+                        state: UserState::default(),
+                    });
+                    return;
+                }
+            };
 
             rt.block_on(async move {
                 let state = storage::load_user_state().unwrap_or_default();
@@ -593,7 +604,7 @@ mod linux_widget {
 
             let window = ApplicationWindow::builder()
                 .application(app)
-                .title("VaultPulse Desktop Widget")
+                .title("DripKit Desktop Widget")
                 .default_width(395)
                 .default_height(585)
                 .decorated(false)
@@ -623,7 +634,7 @@ mod linux_widget {
 
             let brand_col = GtkBox::new(Orientation::Vertical, 1);
             brand_col.set_hexpand(true);
-            let brand_lbl = Label::new(Some("VAULTPULSE"));
+            let brand_lbl = Label::new(Some("DRIPKIT"));
             brand_lbl.add_css_class("vp-brand");
             brand_lbl.set_halign(Align::Start);
             let sub_lbl = Label::new(Some("Fortnite Shop & Locker"));

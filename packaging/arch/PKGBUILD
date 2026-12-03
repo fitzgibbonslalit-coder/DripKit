@@ -1,8 +1,8 @@
-# Maintainer: VaultPulse Contributors
+# Maintainer: DripKit Contributors
 pkgname=vaultpulse
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc="Open-source Fortnite Locker, Combo Builder, Item Shop, Ranked Telemetry & Wayland Wallpaper Widget"
+pkgdesc="DripKit — Open-source Fortnite Locker, Combo Studio, Item Shop, Cloud Sync & Wayland Wallpaper Widget"
 arch=('x86_64')
 url="https://github.com/vaultpulse/vaultpulse"
 license=('MIT')
@@ -41,9 +41,9 @@ package() {
   install -Dm644 "${root}/src-tauri/icons/128x128.png" \
     "${pkgdir}/usr/share/icons/hicolor/128x128/apps/vaultpulse.png"
 
-  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/vaultpulse.desktop" <<'EOF'
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/dripkit.desktop" <<'EOF'
 [Desktop Entry]
-Name=VaultPulse
+Name=DripKit
 Comment=Fortnite Locker, Combo Studio, Item Shop & Ranked Companion
 Exec=vaultpulse
 Icon=vaultpulse

@@ -13,6 +13,7 @@ import {
   Flame,
   FolderOpen,
   Gamepad2,
+  Globe,
   Layers,
   Loader2,
   Lock,
@@ -58,6 +59,7 @@ import {
   type ShareableComboPayload,
 } from '../utils/comboShareCode';
 import { exportComboShowcasePng } from '../utils/posterExporter';
+import { isSupabaseConfigured, publishCommunityCombo } from '../utils/supabaseClient';
 import { playUiSound } from '../utils/soundFx';
 import { useAnimatedNumber } from '../utils/useAnimatedNumber';
 import { t } from '../i18n/translations';
@@ -148,10 +150,14 @@ export const ComboStudioTab = memo(function ComboStudioTab({
     contrail: null,
     wrap: null,
   });
-  const [clearedOptionalSlots, setClearedOptionalSlots] = useState<{ shoe?: boolean; contrail?: boolean }>({});
+  const [clearedOptionalSlots, setClearedOptionalSlots] = useState<{
+    shoe?: boolean;
+    contrail?: boolean;
+  }>({});
   const [savedNotice, setSavedNotice] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [copyingClipboard, setCopyingClipboard] = useState(false);
+  const [publishingStage, setPublishingStage] = useState(false);
   const [equippingGame, setEquippingGame] = useState(false);
   const [confirmEquipOpen, setConfirmEquipOpen] = useState(false);
   const [shockwaveTick, setShockwaveTick] = useState(0);
@@ -180,6 +186,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
   palettesRef.current = palettes;
 
   const ru = lang === 'ru';
+  const cloudEnabled = isSupabaseConfigured();
 
   const itemById = useMemo(() => {
     const map = new Map<string, CosmeticItem>();
@@ -236,7 +243,11 @@ export const ComboStudioTab = memo(function ComboStudioTab({
       if (!ownedSet.has(initialEquipItem.id) && shopById.has(initialEquipItem.id)) {
         setPickerSource('locker');
       }
-    } else if (['backpack', 'pickaxe', 'wrap', 'glider', 'shoe', 'contrail'].includes(initialEquipItem.itemType)) {
+    } else if (
+      ['backpack', 'pickaxe', 'wrap', 'glider', 'shoe', 'contrail'].includes(
+        initialEquipItem.itemType
+      )
+    ) {
       const slot = initialEquipItem.itemType as AccessorySlot;
       setActiveSlot(slot);
       setSlots((prev) => ({ ...prev, [slot]: initialEquipItem.id }));
@@ -256,7 +267,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
 
   const selectedOutfit = selectedOutfitId ? itemById.get(selectedOutfitId) ?? null : null;
 
-  // Pool of items for the currently selected Locker Slot (Outfit OR Accessory!)
   const slotPoolRaw = useMemo<CosmeticItem[]>(() => {
     if (pickerSource === 'locker') {
       if (activeSlot === 'outfit') return lockerOutfits;
@@ -277,7 +287,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
     }));
   }, [slotPoolRaw]);
 
-  // Polite non-cascading palette warm-up for active slot
   useEffect(() => {
     const curPalettes = palettesRef.current;
     const reqs: { id: string; url: string }[] = [];
@@ -332,7 +341,16 @@ export const ComboStudioTab = memo(function ComboStudioTab({
         if (sb !== sa) return sb - sa;
         return getRaritySortRank(b.item.rarity) - getRaritySortRank(a.item.rarity);
       });
-  }, [slotPoolRaw, pickerRarity, deferredQuery, activeSlot, selectedOutfit, palettes, focusHex, shopById]);
+  }, [
+    slotPoolRaw,
+    pickerRarity,
+    deferredQuery,
+    activeSlot,
+    selectedOutfit,
+    palettes,
+    focusHex,
+    shopById,
+  ]);
 
   const overallHarmony = useMemo(() => {
     if (!selectedOutfit) return 0;
@@ -400,7 +418,9 @@ export const ComboStudioTab = memo(function ComboStudioTab({
         .filter((i) => i.itemType === slot)
         .map((i) => ({
           id: i.id,
-          score: matchCosmetics(targetOutfit, i, curPalettes, randomizeTop ? null : focusHex)?.score ?? 0,
+          score:
+            matchCosmetics(targetOutfit, i, curPalettes, randomizeTop ? null : focusHex)?.score ??
+            0,
         }))
         .sort((a, b) => b.score - a.score);
 
@@ -437,10 +457,9 @@ export const ComboStudioTab = memo(function ComboStudioTab({
     buildComboForOutfit(randomOutfit, true);
   };
 
-  const handleSave = () => {
-    if (!selectedOutfit) return;
-    playUiSound('equip', soundEnabled);
-    onSaveCombo({
+  const buildCurrentComboSnapshot = useCallback((): SavedCombo | null => {
+    if (!selectedOutfit) return null;
+    return {
       id: `combo-${Date.now()}`,
       name: selectedOutfit.name,
       outfitId: selectedOutfit.id,
@@ -453,9 +472,50 @@ export const ComboStudioTab = memo(function ComboStudioTab({
       variants: Object.keys(selectedVariants).length > 0 ? selectedVariants : undefined,
       harmonyScore: overallHarmony || 90,
       createdAt: Date.now(),
-    });
+    };
+  }, [selectedOutfit, slots, selectedVariants, overallHarmony]);
+
+  const handleSave = () => {
+    const snapshot = buildCurrentComboSnapshot();
+    if (!snapshot) return;
+    playUiSound('equip', soundEnabled);
+    onSaveCombo(snapshot);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const handlePublishStageCombo = async () => {
+    const snapshot = buildCurrentComboSnapshot();
+    if (!snapshot || !selectedOutfit || publishingStage) return;
+    setPublishingStage(true);
+    playUiSound('combo', soundEnabled);
+    try {
+      await publishCommunityCombo({
+        name: snapshot.name,
+        authorDisplayName: epicAccount?.displayName || (ru ? 'Игрок DripKit' : 'DripKit Player'),
+        outfitId: selectedOutfit.id,
+        outfitName: selectedOutfit.name,
+        outfitIcon: selectedOutfit.smallIcon ?? selectedOutfit.icon ?? null,
+        backpackId: snapshot.backpackId,
+        pickaxeId: snapshot.pickaxeId,
+        gliderId: snapshot.gliderId,
+        wrapId: snapshot.wrapId,
+        shoeId: snapshot.shoeId ?? null,
+        contrailId: snapshot.contrailId ?? null,
+        variants: snapshot.variants,
+        harmonyScore: snapshot.harmonyScore,
+      });
+      onNotifyToast?.(
+        'ok',
+        ru
+          ? `Сет «${selectedOutfit.name}» опубликован в Сборках сообщества!`
+          : `"${selectedOutfit.name}" published to Community Combos!`
+      );
+    } catch (err) {
+      onNotifyToast?.('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishingStage(false);
+    }
   };
 
   const resolveVariantImage = useCallback(
@@ -536,9 +596,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
       setShockwaveTick((n) => n + 1);
       onNotifyToast?.(
         'ok',
-        ru
-          ? `Комбо «${payload.name}» загружено по коду VP1!`
-          : `Loaded "${payload.name}" from VP1 code!`
+        ru ? `Комбо «${payload.name}» загружено на сцену!` : `Loaded "${payload.name}" onto stage!`
       );
     },
     [soundEnabled, resolveVariantImage, onNotifyToast, ru]
@@ -567,11 +625,11 @@ export const ComboStudioTab = memo(function ComboStudioTab({
       onNotifyToast?.(
         'ok',
         ru
-          ? 'Код комбо VP1 скопирован — отправь другу в чат!'
-          : 'VP1 share code copied to clipboard!'
+          ? 'Код комбо DK1 скопирован — отправь другу в чат!'
+          : 'DK1 share code copied to clipboard!'
       );
     } else {
-      onNotifyToast?.('err', ru ? 'Не удалось скопировать код VP1' : 'Failed to copy VP1 code');
+      onNotifyToast?.('err', ru ? 'Не удалось скопировать код DK1' : 'Failed to copy DK1 code');
     }
   };
 
@@ -598,7 +656,10 @@ export const ComboStudioTab = memo(function ComboStudioTab({
         action,
       });
       if (action === 'clipboard') {
-        onNotifyToast?.('ok', ru ? 'Карточка сета скопирована в буфер обмена!' : 'Combo card copied to clipboard!');
+        onNotifyToast?.(
+          'ok',
+          ru ? 'Карточка сета скопирована в буфер обмена!' : 'Combo card copied to clipboard!'
+        );
       }
     } catch (e) {
       if (action === 'clipboard') {
@@ -698,7 +759,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                       className="pointer-events-none absolute inset-0 rounded-xl border-2 border-[#00E5FF] shadow-[inset_0_0_14px_rgba(0,229,255,0.18)]"
                     />
                   )}
-                  {/* Square Fortnite Slot Tile */}
                   <div
                     className={`relative w-9 h-9 xl:w-10 xl:h-10 rounded-lg overflow-hidden border border-[#283040] shrink-0 flex items-center justify-center ${
                       th ? `bg-gradient-to-b ${th.gradient} bg-[#11151E]` : 'bg-[#0B0E14]'
@@ -722,7 +782,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                     )}
                   </div>
 
-                  {/* Slot Meta */}
                   <div className="min-w-0 flex-1">
                     <div
                       className={`font-display text-[10px] font-bold uppercase tracking-wider ${
@@ -749,7 +808,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                     </div>
                   </div>
 
-                  {/* Clear accessory button */}
                   {cfg.id !== 'outfit' && equippedItem && (
                     <button
                       type="button"
@@ -772,7 +830,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
             })}
           </div>
 
-          {/* Quick Locker Actions (Fortnite Preset Buttons Style) */}
+          {/* Quick Locker Actions */}
           <div className="shrink-0 space-y-1.5 pt-2 border-t border-[#283040]">
             <button
               type="button"
@@ -784,8 +842,9 @@ export const ComboStudioTab = memo(function ComboStudioTab({
               {ru ? 'СОБРАТЬ ЛУЧШЕЕ КОМБО' : 'AUTO-MATCH COMBO'}
             </button>
 
-            {epicAccount && onEquipInFortnite && (
-              !confirmEquipOpen ? (
+            {epicAccount &&
+              onEquipInFortnite &&
+              (!confirmEquipOpen ? (
                 <button
                   type="button"
                   disabled={!selectedOutfit || equippingGame || totalMissingVbucks > 0}
@@ -843,7 +902,8 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                             shoeId:
                               slots.shoe ?? (clearedOptionalSlots.shoe ? '__clear__' : null),
                             contrailId:
-                              slots.contrail ?? (clearedOptionalSlots.contrail ? '__clear__' : null),
+                              slots.contrail ??
+                              (clearedOptionalSlots.contrail ? '__clear__' : null),
                             outfitVariants,
                           });
                         } finally {
@@ -866,8 +926,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                     </button>
                   </div>
                 </div>
-              )
-            )}
+              ))}
 
             <div className="grid grid-cols-2 gap-1.5">
               <button
@@ -990,7 +1049,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                   </div>
 
                   {/* Top-Right Stage Controls */}
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                     {selectedOutfit.showcaseVideo && (
                       <button
                         type="button"
@@ -1006,13 +1065,34 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                       </button>
                     )}
 
+                    {cloudEnabled && (
+                      <button
+                        type="button"
+                        disabled={publishingStage}
+                        onClick={() => void handlePublishStageCombo()}
+                        title={
+                          ru
+                            ? 'Опубликовать текущее комбо в Сборках сообщества'
+                            : 'Publish current loadout to Community Combos'
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161B24] hover:bg-[#1D2330] border border-[#00E5FF]/50 text-[#00E5FF] font-display text-[11px] font-bold uppercase cursor-pointer disabled:opacity-45"
+                      >
+                        {publishingStage ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5" />
+                        )}
+                        {ru ? 'В ЛЕНТУ' : 'PUBLISH'}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => void handleCopyStageShareCode()}
                       title={
                         ru
-                          ? 'Скопировать автономный офлайн-код сета VP1-... для отправки другу'
-                          : 'Copy offline VP1-... combo share code'
+                          ? 'Скопировать код сета DK1-... для отправки другу'
+                          : 'Copy DK1-... combo share code'
                       }
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-display text-[11px] font-bold uppercase cursor-pointer transition-colors ${
                         shareCopied
@@ -1025,14 +1105,18 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                       ) : (
                         <Share2 className="w-3.5 h-3.5" />
                       )}
-                      {shareCopied ? (ru ? 'СКОПИРОВАНО' : 'COPIED') : ru ? 'КОД VP1' : 'VP1 CODE'}
+                      {shareCopied ? (ru ? 'СКОПИРОВАНО' : 'COPIED') : ru ? 'КОД DK1' : 'DK1 CODE'}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => void handleExportPng('clipboard')}
                       disabled={copyingClipboard || exportingPng}
-                      title={ru ? 'Скопировать карточку 1920x1080 PNG в буфер обмена (Ctrl+V)' : 'Copy 1080p Combo Card PNG to clipboard'}
+                      title={
+                        ru
+                          ? 'Скопировать карточку 1920x1080 PNG в буфер обмена (Ctrl+V)'
+                          : 'Copy 1080p Combo Card PNG to clipboard'
+                      }
                       className="btn-shimmer inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161B24] hover:bg-[#1D2330] border border-[#00E676]/50 text-[#00E676] font-display text-[11px] font-bold uppercase cursor-pointer"
                     >
                       {copyingClipboard ? (
@@ -1047,7 +1131,9 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                       type="button"
                       onClick={() => void handleExportPng('download')}
                       disabled={exportingPng || copyingClipboard}
-                      title={ru ? 'Сохранить карточку сета 1920x1080 PNG' : 'Export 1080p Combo Card PNG'}
+                      title={
+                        ru ? 'Сохранить карточку сета 1920x1080 PNG' : 'Export 1080p Combo Card PNG'
+                      }
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161B24] hover:bg-[#1D2330] border border-[#00E5FF]/50 text-[#00E5FF] font-display text-[11px] font-bold uppercase cursor-pointer"
                     >
                       {exportingPng ? (
@@ -1065,7 +1151,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                   className="relative flex-1 min-h-[200px] flex items-center justify-center my-2 z-10 overflow-hidden"
                   style={{ perspective: 900 }}
                 >
-                  {/* Counter-Rotating Stitch Orbital HUD Rings with 3D Pointer Parallax */}
                   <m.div
                     style={{ x: ringParallaxX, y: ringParallaxY }}
                     className="pointer-events-none absolute inset-0 flex items-center justify-center"
@@ -1080,7 +1165,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                     />
                   </m.div>
 
-                  {/* Soft Grounded Podium Spotlight (No Floating Oval Border!) */}
                   <div
                     className="pointer-events-none absolute bottom-0 w-72 h-16 blur-xl opacity-45"
                     style={{
@@ -1088,9 +1172,11 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                     }}
                   />
 
-                  {/* Equip Shockwave + Vertical Holo Scan on change */}
                   {shockwaveTick > 0 && !showVideo && (
-                    <div key={`fx-${shockwaveTick}`} className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div
+                      key={`fx-${shockwaveTick}`}
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    >
                       <div
                         className="w-44 h-44 rounded-full border-2 animate-equip-shockwave"
                         style={{ borderColor: primaryHex }}
@@ -1131,7 +1217,9 @@ export const ComboStudioTab = memo(function ComboStudioTab({
                             src={heroImg}
                             alt={selectedOutfit.name}
                             decoding="async"
-                            onClick={() => onSelectItem(selectedOutfit, shopById.get(selectedOutfit.id))}
+                            onClick={() =>
+                              onSelectItem(selectedOutfit, shopById.get(selectedOutfit.id))
+                            }
                             className="animate-hero-float max-h-[370px] w-auto object-contain cursor-pointer drop-shadow-[0_14px_28px_rgba(0,0,0,0.65)]"
                           />
                         </m.div>
@@ -1283,7 +1371,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
             )}
           </SpotlightCard>
 
-          {/* Compact Preset Dock + Full Searchable Preset & VP1 Share Code Manager */}
+          {/* Compact Preset Dock + Full Searchable Preset, Community & DK1 Manager */}
           <div className="w-full max-w-full min-w-0 rounded-xl bg-[#10131A] border border-[#283040] px-3 py-2 shrink-0 flex items-center justify-between gap-2 overflow-hidden">
             <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto pr-1">
               <span className="font-display text-[10px] font-bold uppercase tracking-wider text-[#FF7B1C] flex items-center gap-1 shrink-0">
@@ -1293,8 +1381,8 @@ export const ComboStudioTab = memo(function ComboStudioTab({
               {savedCombos.length === 0 && (gamePresets?.length ?? 0) === 0 && (
                 <span className="text-[11px] text-slate-400 truncate">
                   {ru
-                    ? 'Сохрани комбо или вставь код VP1-... справа'
-                    : 'Save a combo or import a VP1-... code'}
+                    ? 'Сохрани комбо, открой сборки сообщества или вставь код DK1'
+                    : 'Save a combo, browse Community builds, or import a DK1 code'}
                 </span>
               )}
               {(gamePresets ?? []).slice(0, savedCombos.length > 0 ? 2 : 4).map((preset, idx) => {
@@ -1370,8 +1458,8 @@ export const ComboStudioTab = memo(function ComboStudioTab({
             >
               <FolderOpen className="w-3.5 h-3.5" />
               {ru
-                ? `ВСЕ / VP1 (${savedCombos.length + (gamePresets?.length ?? 0)})`
-                : `ALL / VP1 (${savedCombos.length + (gamePresets?.length ?? 0)})`}
+                ? `ХАБ / DK1 (${savedCombos.length + (gamePresets?.length ?? 0)})`
+                : `HUB / DK1 (${savedCombos.length + (gamePresets?.length ?? 0)})`}
             </button>
           </div>
         </div>
@@ -1388,7 +1476,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
               </span>
             </div>
 
-            {/* Source Switcher: 21st.dev Fluid SegmentedControl */}
             <SegmentedControl
               groupId="combo-picker-source"
               value={pickerSource}
@@ -1416,7 +1503,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
               ]}
             />
 
-            {/* Search + Rarity Filter */}
             <div className="grid grid-cols-[1fr_130px] gap-1.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -1453,7 +1539,6 @@ export const ComboStudioTab = memo(function ComboStudioTab({
             </div>
           </div>
 
-          {/* 3-Column Visual Fortnite Tile Grid */}
           {pickerSource === 'locker' && !epicAccount && ownedSet.size === 0 && !loadingLocker ? (
             <div className="flex-1 flex flex-col items-center justify-center p-5 text-center gap-3">
               <p className="text-xs text-slate-400 leading-relaxed">
@@ -1520,6 +1605,7 @@ export const ComboStudioTab = memo(function ComboStudioTab({
           gamePresets={gamePresets ?? []}
           itemById={itemById}
           canOverwriteCurrent={Boolean(selectedOutfit && onUpdateCombo)}
+          authorDisplayName={epicAccount?.displayName ?? null}
           onClose={() => setPresetsModalOpen(false)}
           onLoadSavedCombo={applySavedCombo}
           onLoadGamePreset={applyGamePreset}

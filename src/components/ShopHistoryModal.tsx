@@ -1,7 +1,17 @@
-import { useEffect, useId, useMemo, useState } from 'react';
-import { CalendarClock, Flame, History, Loader2, Search, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import {
+  CalendarClock,
+  Cloud,
+  Flame,
+  History,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import type { Language, ShopHistoryDay, ShopHistoryHighlight } from '../types/fortnite';
-import { fetchShopHistory } from '../utils/tauriBridge';
+import { fetchMergedShopHistory, isSupabaseConfigured } from '../utils/supabaseClient';
 import { getRarityTheme, toCachedImgUrl } from '../utils/rarityVisuals';
 import { VbuckIcon } from './VbuckIcon';
 import { ModalDialog } from './ui/ModalDialog';
@@ -13,10 +23,6 @@ interface ShopHistoryModalProps {
   onInspectItemId: (itemId: string) => void;
 }
 
-/**
- * Local Offline Shop Rotation Archive Modal (adapted from 21st.dev Activity/Changelog Timeline #28340 / #36570).
- * Stores up to 90 daily snapshots locally in `shop_history.json` with zero cloud dependency.
- */
 export function ShopHistoryModal({
   lang,
   ownedSet,
@@ -25,26 +31,31 @@ export function ShopHistoryModal({
 }: ShopHistoryModalProps) {
   const titleId = useId();
   const [days, setDays] = useState<ShopHistoryDay[]>([]);
+  const [cloudCount, setCloudCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [query, setQuery] = useState('');
 
   const ru = lang === 'ru';
+  const cloudEnabled = isSupabaseConfigured();
+
+  const loadArchive = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchMergedShopHistory();
+      setDays(res.days);
+      setCloudCount(res.cloudCount);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchShopHistory()
-      .then((res) => {
-        if (active) setDays(res);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    void loadArchive();
+  }, [loadArchive]);
 
   const q = query.trim().toLowerCase();
 
@@ -84,16 +95,24 @@ export function ShopHistoryModal({
               <History className="w-4 h-4 text-[#00E5FF]" />
             </div>
             <div>
-              <h1
-                id={titleId}
-                className="font-display text-sm font-bold uppercase tracking-wider text-white"
-              >
-                {ru ? 'ЛОКАЛЬНЫЙ АРХИВ РОТАЦИЙ МАГАЗИНА' : 'LOCAL SHOP ROTATION ARCHIVE'}
-              </h1>
+              <div className="flex items-center gap-2">
+                <h1
+                  id={titleId}
+                  className="font-display text-sm font-bold uppercase tracking-wider text-white"
+                >
+                  {ru ? 'АРХИВ РОТАЦИЙ МАГАЗИНА DRIPKIT' : 'DRIPKIT SHOP ROTATION ARCHIVE'}
+                </h1>
+                {cloudEnabled && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00E5FF]/15 border border-[#00E5FF]/45 font-mono text-[10px] text-[#00E5FF]">
+                    <Cloud className="w-3 h-3" />
+                    {cloudCount > 0 ? `CLOUD (${cloudCount})` : 'CLOUD + LOCAL'}
+                  </span>
+                )}
+              </div>
               <div className="text-[11px] text-slate-400">
                 {ru
-                  ? `Автономная хроника наблюдений (до 90 дней локально) • Записано дней: ${days.length}`
-                  : `Autonomous local rotation timeline (90-day cap) • Days logged: ${days.length}`}
+                  ? `Объединённая хроника снимков магазина (до 90 дней) • Записано дней: ${days.length}`
+                  : `Merged cloud & local rotation timeline (up to 90 days) • Days logged: ${days.length}`}
               </div>
             </div>
           </div>
@@ -114,6 +133,15 @@ export function ShopHistoryModal({
             </div>
             <button
               type="button"
+              disabled={loading}
+              onClick={() => void loadArchive()}
+              title={ru ? 'Обновить архив' : 'Refresh archive'}
+              className="p-1.5 rounded-lg bg-[#0B0E14] border border-[#283040] text-slate-300 hover:text-white cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               aria-label={ru ? 'Закрыть' : 'Close'}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#0B0E14] cursor-pointer"
@@ -129,14 +157,25 @@ export function ShopHistoryModal({
             <div className="py-14 flex flex-col items-center justify-center gap-2 text-slate-400">
               <Loader2 className="w-7 h-7 animate-spin text-[#00E5FF]" />
               <span className="font-display text-xs uppercase tracking-wider">
-                {ru ? 'Загрузка локального архива...' : 'Reading local shop history...'}
+                {ru ? 'Синхронизация архива ротаций...' : 'Loading shop rotation archive...'}
               </span>
+            </div>
+          ) : errorMsg ? (
+            <div className="p-4 rounded-xl bg-rose-950/35 border border-rose-500/45 flex items-center justify-between gap-3 text-xs text-rose-200">
+              <span>{errorMsg}</span>
+              <button
+                type="button"
+                onClick={() => void loadArchive()}
+                className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold cursor-pointer"
+              >
+                {ru ? 'Повторить' : 'Retry'}
+              </button>
             </div>
           ) : filteredDays.length === 0 ? (
             <div className="p-6 rounded-xl bg-[#161B24] border border-[#283040] text-center text-xs text-slate-400">
               {ru
-                ? 'Снимков по запросу не найдено. VaultPulse автоматически сохраняет снимок каждого дня при обновлении Магазина.'
-                : 'No matching shop snapshots yet. VaultPulse automatically records daily snapshots when Shop loads.'}
+                ? 'Снимков по запросу не найдено. DripKit автоматически сохраняет и синхронизирует ежедневные снимки при обновлении Магазина.'
+                : 'No matching shop snapshots yet. DripKit automatically records and syncs daily snapshots when the Shop loads.'}
             </div>
           ) : (
             <div className="relative pl-5 space-y-4 before:content-[''] before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-[2px] before:bg-gradient-to-b before:from-[#00E5FF] before:via-[#FF7B1C]/60 before:to-[#283040]">
@@ -145,14 +184,12 @@ export function ShopHistoryModal({
                   key={day.date}
                   className="relative rounded-xl bg-[#161B24] border border-[#283040] p-4 space-y-3"
                 >
-                  {/* Timeline Node Dot */}
                   <span
                     className={`absolute -left-[18px] top-5 w-3 h-3 rounded-full border-2 border-[#10131A] ${
                       idx === 0 ? 'bg-[#00E5FF] shadow-[0_0_8px_#00E5FF]' : 'bg-[#FF7B1C]'
                     }`}
                   />
 
-                  {/* Day Summary Strip */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <CalendarClock className="w-4 h-4 text-[#00E5FF]" />
@@ -186,7 +223,6 @@ export function ShopHistoryModal({
                     </div>
                   </div>
 
-                  {/* Top Sections Pills */}
                   {day.topSections.length > 0 && (
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {day.topSections.map(([sec, count]) => (
@@ -200,7 +236,6 @@ export function ShopHistoryModal({
                     </div>
                   )}
 
-                  {/* Top Rarest / Featured Highlights Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                     {day.highlights.slice(0, 12).map((h) => {
                       const th = getRarityTheme(h.rarity);

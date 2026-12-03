@@ -15,7 +15,7 @@ export async function exportAccountPassportPng(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Stitch Dark Obsidian Background
+  // Obsidian Background
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, '#0B0E14');
   bg.addColorStop(0.5, '#121826');
@@ -73,7 +73,7 @@ export async function exportAccountPassportPng(
   const rx = 805;
   ctx.fillStyle = '#FF7B1C';
   ctx.font = 'bold 22px "Space Grotesk", system-ui, sans-serif';
-  ctx.fillText('VAULTPULSE • FORTNITE ACCOUNT PASSPORT', rx, 120);
+  ctx.fillText('DRIPKIT • FORTNITE ACCOUNT PASSPORT', rx, 120);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '900 64px "Space Grotesk", system-ui, sans-serif';
@@ -178,7 +178,7 @@ export async function exportAccountPassportPng(
   }
 
   const link = document.createElement('a');
-  link.download = `vaultpulse-passport-${dash.displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
+  link.download = `dripkit-passport-${dash.displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
 }

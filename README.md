@@ -1,83 +1,78 @@
-# VaultPulse v0.2.0
+# DripKit v0.3.0
 
-**Open-source Fortnite Companion Studio & Native Wayland Wallpaper Widget** (Linux & Windows).  
-Полноценный десктопный компаньон в эстетике Fortnite × Stitch: живой шкафчик и конструктор комбо с прямым надеванием на аккаунт через Epic EOS, магазин дня с оценкой редкости, рейтинговая телеметрия (Habanero Ranked + BR K/D), кошелёк V-Bucks с билетами возврата, коллекции Festival/Racing и карта острова.
+**Open-source Fortnite Locker, Perceptual Combo Studio, Item Shop, Cloud Sync & Desktop Widget** (Windows & Linux, Tauri v2 + React 19 + TypeScript + Rust).
+
+Полноценный десктопный компаньон Fortnite: 7-слотовый шкафчик и конструктор комбо с перцептивным подбором цветов в пространстве **CIELAB**, прямым надеванием сетов через **EOS Connect + `LockerService v4`**, ежедневный магазин с архивом ротаций и вишлистом, облачная синхронизация и лента публичных сборок в **Supabase**, рейтинговая телеметрия (**Habanero Ranked + BR K/D + Дуэли друзей**), кошелёк V-Bucks с возвратами и карта острова.
 
 ---
 
-## Возможности / Key Features
+## Основные возможности
 
-### 1. 6 вкладок Fortnite Lobby (`src` + Tauri v2)
-- **ШКАФЧИК (`Locker & Combo Studio`)**:
-  - Оригинальная 3-зонная раскладка Fortnite: 5 слотов снаряжения (`Персонаж`, `Спина`, `Кирка`, `Дельтаплан`, `Обёртка`), подиум со стилями (и замочками на неразблокированных стилях) + AI-подбор по 4-цветной палитре **CIELAB**, экспорт карточки комбо в **PNG (`1920×1080`)**.
-  - Подгрузка **текущего скина из лобби** и **игровых пресетов (`FN`)** через **EOS Connect + `LockerService v4`**, а также безопасное надевание собранного комбо прямо в Fortnite (с 2-ступенчатым подтверждением).
+### 1. 6 разделов главного хаба
+- **ШКАФЧИК (`Combo Studio`)**:
+  - 7 слотов снаряжения (`Персонаж`, `Спина`, `Кирка`, `Дельтаплан`, `Кроссовки Kicks`, `След падения`, `Обёртка`), выбор и сохранение стилей (`Edit Styles`), подбор по палитре **CIELAB K-Means++**, экспорт 1080p-карточки сета в PNG и буфер обмена.
+  - Автономные коды **`DK1-...`** (с полной обратной совместимостью с `VP1-...`), публикация сетов в **Сборки сообщества** и безопасное надевание комбо прямо на сервер Fortnite.
 - **МАГАЗИН (`Item Shop`)**:
-  - Ежедневный магазин с таймером сброса (`00:00 UTC`), рейтингом редкости возвратов (`300+ / 1000+ дней`), фильтрами по секциям, главам, стилям и совпадениям со шкафчиком, плюс прямой покупкой за V-Bucks с проверкой цены на сервере Epic.
-- **ПРОФИЛЬ И РАНГ (`Career & Ranked`)**:
-  - Уровень сезона и аккаунта, короны побед, боевые звёзды, **Habanero Ranked** (Battle Royale, Zero Build, Reload, Ballistic, Rocket Racing), **BR-статистика (Solo / Duo / Squad + K/D)**, друзья Epic, оценка стоимости шкафчика и экспорт **Паспорта игрока в PNG**.
+  - Актуальная витрина Fortnite с таймером обновления (`00:00 UTC`), индексом редкости возвратов (`150+ / 300+ дней`), планировщиком бюджета вишлиста, объединённым облачным и локальным архивом ротаций и покупкой за V-Bucks с проверкой цены.
+- **ПРОФИЛЬ И РАНГИ (`Career & Ranked`)**:
+  - Уровень сезона и аккаунта, короны побед, **Habanero Ranked**, боевая статистика, трекер текущей сессии, экспорт паспорта игрока в PNG и **Дуэли статистики (`FriendDuelModal`)** с сохранением истории матчей.
 - **КОШЕЛЁК (`Wallet & Refunds`)**:
-  - Разбивка баланса V-Bucks по платформам, 3 билета возврата и дата следующего, лимит подарков (`x/5`), код автора (Support-A-Creator), история покупок `common_core` и квесты **Save the World (PvE)**.
-- **КОЛЛЕКЦИЯ (`Collection`)**:
-  - Вся база косметики Battle Royale, **Jam Tracks** (Fortnite Festival) и кузова/декали/колёса **Rocket Racing** с серверной фильтрацией и пагинацией в Rust (`0.2 ms`).
-- **КАРТА И ПАТЧ (`Map & Patch`)**:
-  - Актуальная карта острова со списком локаций (POI), свежие внутриигровые новости Epic и список новых предметов последнего патча.
+  - Баланс V-Bucks по платформам, билеты возврата (`x/3`), дневной лимит подарков (`x/5`), управление кодом автора (`Support-A-Creator`), история покупок и ежедневные задания **Save the World (PvE)**.
+- **КАТАЛОГ (`Collection`)**:
+  - Полная база Battle Royale, **Jam Tracks** (Fortnite Festival) и транспорта **Rocket Racing** с мгновенной пагинацией на стороне Rust.
+- **КАРТА И НОВОСТИ (`Island & Patch`)**:
+  - Радар конца сезона и активных серверных флагов Epic в локальном часовом поясе, интерактивная карта острова с POI, новости лобби и новинки текущего патча.
 
-### 2. Производительность и архитектура
-- **120Hz DMA-BUF GPU ускорение**: автоматическое определение Mesa `amdgpu` / `i915` / `xe` рендер-ноды на гибридных ноутбуках Linux (`./run.sh safe` остаётся как software fallback).
-- **Протокол `vpimg://` + NVMe кэш миниатюр**: локальное кэширование `128×128` иконок и оконная виртуализация списков (~15–24 карточки в DOM вместо тысяч нод).
-- **Нативный оверлей-виджет `vaultpulse-desktop`** (`crates/vaultpulse-desktop`):
-  - **100% Rust + GTK4 + `gtk4-layer-shell` (`Layer::Bottom`)** на Wayland (Hyprland, Sway, Niri, KDE Wayland) с автоконтролем Z-order и на Windows через Win32 `HWND_BOTTOM`.
-  - Работает поверх обоев и строго под окнами, показывает таймер шопа, баланс V-Bucks, вишлист и возвраты, открывая нужный предмет в основном окне по локальному IPC.
-
-### 3. Приватность и безопасность
-- Вход в Epic Games проходит напрямую через официальное окно авторизации `epicgames.com` с локальным `device_auth` (файл сохраняется **только на вашем диске** с правами `0600`).
-- Никаких сторонних бэкенд-серверов: все запросы идут напрямую с вашего ПК к `epicgames.com` / `api.epicgames.dev` / `fortnite-api.com`.
-- Встроенный строгий **CSP** в `tauri.conf.json`.
+### 2. Безопасность и надёжность
+- **Шифрование сессии Epic Games**: `epic_device_auth.json` шифруется через **Win32 DPAPI (`CryptProtectData`)** на Windows и сохраняется атомарно с правами **`0600`** на Linux.
+- **Защита от сбоев сети**: SWR-кэш на диске для магазина, каталога, карты и профиля при обрывах соединения или `429/5xx`, автоматическое переобновление `eg1`/EOS-токенов при `401/403` через singleflight-мьютекс.
+- **Supabase RLS**: все 6 таблиц (`user_profiles`, `saved_presets`, `public_combos`, `public_combo_likes`, `shop_history_snapshots`, `friend_duels`) защищены `ENABLE` + `FORCE ROW LEVEL SECURITY`.
 
 ---
 
-## Быстрый старт / Quick Start
+## Настройка окружения (`.env`)
 
-### Локальный запуск из репозитория (Linux)
+Скопируйте [`.env.example`](.env.example) в `.env`:
+
 ```bash
-git clone <repo-url>
-cd vaultpulse
+cp .env.example .env
+```
+
+Переменные окружения:
+- `VITE_SUPABASE_URL` — URL проекта Supabase (`https://<project-ref>.supabase.co`)
+- `VITE_SUPABASE_PUBLISHABLE_KEY` — публичный ключ Supabase (`sb_publishable_...`)
+- `VITE_SUPABASE_ANON_KEY` — опциональный fallback для старых проектов с `anon` JWT
+- `VITE_DONATION_ALERTS_URL` — ссылка поддержки проекта (`https://www.donationalerts.com/r/monkeyzxc`)
+
+---
+
+## Сборка и запуск
+
+### Windows / Linux (Разработка и Release)
+```bash
 npm install
 
-# Сборка оверлея + фронтенда + Tauri-студии (release):
-npm run tauri:build
+# Проверка типов и сборка фронтенда
+npm run build
 
-# Или быстрый запуск предсобранных бинарников:
-./run.sh          # Студия (Hardware 120Hz GPU) + автозапуск виджета
-./run.sh safe     # Режим совместимости без DMA-BUF
-./run.sh widget   # Только нативный GTK4-виджет рабочего стола
-./run.sh dev      # Горячая перезагрузка (vite + tauri dev)
+# Запуск в режиме разработки (подготовка sidecar + Tauri v2)
+npm run tauri:dev
+
+# Полная релизная сборка инсталляторов (.msi / .exe / .deb / .AppImage)
+npm run tauri:build
 ```
 
 ### Arch Linux / CachyOS (`PKGBUILD`)
-В репозитории есть готовый [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD):
 ```bash
 cd packaging/arch
 makepkg -si
 ```
-Устанавливает `/usr/bin/vaultpulse`, `/usr/bin/vaultpulse-desktop`, иконки и `.desktop`-ярлык.
-
-### Hyprland (`~/.config/hypr/hyprland.conf`)
-```ini
-exec-once = vaultpulse-desktop
-layerrule = blur, vaultpulse-desktop
-layerrule = ignorezero, vaultpulse-desktop
-```
 
 ---
 
-## Системные зависимости (Linux)
-- **Debian / Ubuntu 24.04**: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-4-dev libgtk4-layer-shell-dev`
-- **Arch / CachyOS**: `webkit2gtk-4.1 gtk4 gtk4-layer-shell libappindicator-gtk3 hicolor-icon-theme`
+## Поддержка проекта
+Поддержать разработку DripKit можно на **DonationAlerts**: https://www.donationalerts.com/r/monkeyzxc
 
----
-
-## Лицензия и дисклеймер (Epic Fan Content Policy)
+## Лицензия и дисклеймер
 - Лицензия: [MIT](LICENSE).
 - *Portions of the materials used are trademarks and/or copyrighted works of Epic Games, Inc. All rights reserved by Epic. This material is not official and is not endorsed by Epic.*
-- Неофициальный open-source компаньон; не модифицирует файлы игры и не взаимодействует с античитом.

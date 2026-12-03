@@ -1,6 +1,7 @@
 use crate::epic_auth::{
     get_app_client_token, get_valid_eos_token, get_valid_epic_session,
-    invalidate_epic_session_cache, ActiveEpicSession, MCP_BASE_URL,
+    invalidate_app_client_token_cache, invalidate_epic_session_cache, ActiveEpicSession,
+    MCP_BASE_URL,
 };
 use crate::fortnite_api::{build_http_client, fetch_br_catalog_arc, normalize_rarity_key_rust};
 use crate::models::{
@@ -343,8 +344,12 @@ pub async fn fetch_full_epic_dashboard(
     let cache_path = storage::cache_dir()?.join(format!("epic_dashboard_{lang}.json"));
     let now = Utc::now().timestamp();
 
+    let stale_cached = storage::read_json::<EpicFullDashboard>(&cache_path)
+        .ok()
+        .flatten();
+
     if !force {
-        if let Ok(Some(cached)) = storage::read_json::<EpicFullDashboard>(&cache_path) {
+        if let Some(ref cached) = stale_cached {
             let stale_schema = cached.active_loadout.outfit_id.is_none()
                 || cached.season_number == 0
                 || (cached.account_level <= 1 && cached.valuation.outfits_count == 0)
@@ -354,22 +359,42 @@ pub async fn fetch_full_epic_dashboard(
                     .map(|s| s.matches > s.wins && s.deaths == 0)
                     .unwrap_or(false);
             if now - cached.fetched_at < DASHBOARD_TTL_SECS && !stale_schema {
-                return Ok(cached);
+                return Ok(cached.clone());
             }
         }
     }
 
-    let session = get_valid_epic_session().await?;
+    let session = match get_valid_epic_session().await {
+        Ok(s) => s,
+        Err(err) => {
+            if let Some(stale) = stale_cached {
+                return Ok(stale);
+            }
+            return Err(err);
+        }
+    };
+
     let dashboard = match fetch_dashboard_with_session(lang, &session).await {
         Ok(d) => d,
         Err((401 | 403, _)) => {
             invalidate_epic_session_cache();
             let fresh = get_valid_epic_session().await?;
-            fetch_dashboard_with_session(lang, &fresh)
-                .await
-                .map_err(|(_, msg)| msg)?
+            match fetch_dashboard_with_session(lang, &fresh).await {
+                Ok(d) => d,
+                Err((_, msg)) => {
+                    if let Some(stale) = stale_cached {
+                        return Ok(stale);
+                    }
+                    return Err(msg);
+                }
+            }
         }
-        Err((_, msg)) => return Err(msg),
+        Err((_, msg)) => {
+            if let Some(stale) = stale_cached {
+                return Ok(stale);
+            }
+            return Err(msg);
+        }
     };
 
     let _ = storage::write_json_atomic(&cache_path, &dashboard);
@@ -1087,18 +1112,31 @@ pub async fn equip_combo_in_fortnite(
         return Err("Сначала выбери скин персонажа.".to_string());
     };
 
-    let session = get_valid_epic_session().await?;
-    let eos_token = get_valid_eos_token(&session).await?;
+    let mut session = get_valid_epic_session().await?;
+    let mut eos_token = get_valid_eos_token(&session).await?;
     let client = build_http_client()?;
-    let acc_id = &session.account_id;
 
-    let get_url = format!("{LOCKER_V4_BASE}/{DEPLOYMENT_ID}/account/{acc_id}/items");
-    let resp = client
+    let get_url = format!("{LOCKER_V4_BASE}/{DEPLOYMENT_ID}/account/{}/items", session.account_id);
+    let mut resp = client
         .get(&get_url)
         .bearer_auth(&eos_token)
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса к LockerService v4: {e}"))?;
+        .map_err(|e| format!("LockerService v4 connection error: {e}"))?;
+
+    if matches!(resp.status().as_u16(), 401 | 403) {
+        invalidate_epic_session_cache();
+        session = get_valid_epic_session().await?;
+        eos_token = get_valid_eos_token(&session).await?;
+        let retry_url = format!("{LOCKER_V4_BASE}/{DEPLOYMENT_ID}/account/{}/items", session.account_id);
+        resp = client
+            .get(&retry_url)
+            .bearer_auth(&eos_token)
+            .send()
+            .await
+            .map_err(|e| format!("LockerService v4 retry error: {e}"))?;
+    }
+    let acc_id = &session.account_id;
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -1269,22 +1307,38 @@ pub async fn equip_combo_in_fortnite(
 
 /// Sets or clears Support-A-Creator code on `common_core`
 pub async fn set_support_a_creator(slug: &str) -> Result<String, String> {
-    let session = get_valid_epic_session().await?;
+    let mut session = get_valid_epic_session().await?;
     let client = build_http_client()?;
-    let url = format!(
+    let mut url = format!(
         "{MCP_BASE_URL}/{}/client/SetAffiliateName?profileId=common_core&rvn=-1",
         session.account_id
     );
-    let resp = client
+    let mut resp = client
         .post(&url)
         .bearer_auth(&session.access_token)
         .json(&json!({ "affiliateName": slug.trim() }))
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса к Epic: {e}"))?;
+        .map_err(|e| format!("Epic SAC request failed: {e}"))?;
+
+    if matches!(resp.status().as_u16(), 401 | 403) {
+        invalidate_epic_session_cache();
+        session = get_valid_epic_session().await?;
+        url = format!(
+            "{MCP_BASE_URL}/{}/client/SetAffiliateName?profileId=common_core&rvn=-1",
+            session.account_id
+        );
+        resp = client
+            .post(&url)
+            .bearer_auth(&session.access_token)
+            .json(&json!({ "affiliateName": slug.trim() }))
+            .send()
+            .await
+            .map_err(|e| format!("Epic SAC retry failed: {e}"))?;
+    }
 
     if !resp.status().is_success() {
-        return Err("Код автора не найден или отклонён сервером Epic.".to_string());
+        return Err("Creator code not found or rejected by Epic.".to_string());
     }
     Ok(slug.trim().to_string())
 }
@@ -1298,19 +1352,30 @@ pub async fn purchase_shop_cosmetic(
     if expected_price <= 0 {
         return Err("Некорректная цена предмета.".to_string());
     }
-    let session = get_valid_epic_session().await?;
+    let mut session = get_valid_epic_session().await?;
     let client = build_http_client()?;
 
     // 1. Fetch Epic's live storefront catalog to locate the exact OfferId & verify price
-    let cat_resp = client
+    let mut cat_resp = client
         .get(STOREFRONT_CATALOG_URL)
         .bearer_auth(&session.access_token)
         .send()
         .await
-        .map_err(|e| format!("Не удалось получить витрину Epic: {e}"))?;
+        .map_err(|e| format!("Failed to fetch Epic storefront: {e}"))?;
+
+    if matches!(cat_resp.status().as_u16(), 401 | 403) {
+        invalidate_epic_session_cache();
+        session = get_valid_epic_session().await?;
+        cat_resp = client
+            .get(STOREFRONT_CATALOG_URL)
+            .bearer_auth(&session.access_token)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch Epic storefront on retry: {e}"))?;
+    }
 
     if !cat_resp.status().is_success() {
-        return Err(format!("Витрина Epic HTTP {}", cat_resp.status()));
+        return Err(format!("Epic Storefront HTTP {}", cat_resp.status()));
     }
 
     let cat_val: Value = cat_resp.json().await.map_err(|e| e.to_string())?;
@@ -1395,19 +1460,26 @@ pub async fn purchase_shop_cosmetic(
         return Err(format!("Покупка отклонена Epic: {err_txt}"));
     }
 
-    // 3. Update local user_state immediately
-    let mut new_balance = 0i64;
-    if let Ok(mut state) = storage::load_user_state() {
-        if !state.locker_ids.iter().any(|x| x.eq_ignore_ascii_case(cosmetic_id)) {
-            state.locker_ids.push(cosmetic_id.to_string());
+    // 3. Update local user_state atomically under process lock
+    let cosmetic_owned = cosmetic_id.to_string();
+    let updated_state = storage::update_user_state(move |state| {
+        if !state
+            .locker_ids
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(&cosmetic_owned))
+        {
+            state.locker_ids.push(cosmetic_owned);
         }
+        let synced_len = state.locker_ids.len();
         if let Some(ref mut acc) = state.epic_account {
             acc.vbucks_balance = (acc.vbucks_balance - verified_price).max(0);
-            acc.synced_count = state.locker_ids.len();
-            new_balance = acc.vbucks_balance;
+            acc.synced_count = synced_len;
         }
-        let _ = storage::save_user_state(&state);
-    }
+    })?;
+    let new_balance = updated_state
+        .epic_account
+        .map(|a| a.vbucks_balance)
+        .unwrap_or(0);
 
     Ok(new_balance)
 }
@@ -1447,9 +1519,8 @@ pub async fn lookup_player_profile(
     account_id: Option<String>,
     display_name: Option<String>,
 ) -> Result<FriendComparisonProfile, String> {
-    let session = get_valid_epic_session().await?;
+    let mut session = get_valid_epic_session().await?;
     let client = build_http_client()?;
-    let token = &session.access_token;
 
     let (target_id, mut resolved_name) = if let Some(aid) = account_id.filter(|s| !s.trim().is_empty()) {
         let trimmed_id = aid.trim().to_string();
@@ -1460,14 +1531,24 @@ pub async fn lookup_player_profile(
     } else if let Some(name) = display_name.filter(|s| !s.trim().is_empty()) {
         let encoded = percent_encode_component(name.trim());
         let lookup_url = format!("{ACCOUNT_PUB_URL}/displayName/{encoded}");
-        let resp = client
+        let mut resp = client
             .get(&lookup_url)
-            .bearer_auth(token)
+            .bearer_auth(&session.access_token)
             .send()
             .await
-            .map_err(|e| format!("Ошибка поиска игрока Epic: {e}"))?;
+            .map_err(|e| format!("Epic player lookup failed: {e}"))?;
+        if matches!(resp.status().as_u16(), 401 | 403) {
+            invalidate_epic_session_cache();
+            session = get_valid_epic_session().await?;
+            resp = client
+                .get(&lookup_url)
+                .bearer_auth(&session.access_token)
+                .send()
+                .await
+                .map_err(|e| format!("Epic player lookup retry failed: {e}"))?;
+        }
         if resp.status().as_u16() == 404 {
-            return Err("Игрок с таким ником Epic Games не найден.".to_string());
+            return Err("Epic Games player with that nickname was not found.".to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("Epic lookup HTTP {}", resp.status()));
@@ -1477,7 +1558,7 @@ pub async fn lookup_player_profile(
             .get("id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Игрок с таким ником Epic Games не найден.".to_string())?
+            .ok_or_else(|| "Epic Games player with that nickname was not found.".to_string())?
             .to_string();
         let dname = val
             .get("displayName")
@@ -1486,8 +1567,9 @@ pub async fn lookup_player_profile(
             .to_string();
         (aid, dname)
     } else {
-        return Err("Укажи ник или accountId игрока.".to_string());
+        return Err("Provide a player nickname or accountId.".to_string());
     };
+    let token = &session.access_token;
 
     if resolved_name == "Epic Player" {
         let lookup_url = format!("{ACCOUNT_PUB_URL}?accountId={target_id}");
@@ -1547,29 +1629,66 @@ pub async fn fetch_fortnite_calendar(force: bool) -> Result<FortniteCalendarPayl
     let cache_path = storage::cache_dir()?.join("calendar_timeline.json");
     let now = Utc::now().timestamp();
 
+    let stale_cached = storage::read_json::<FortniteCalendarPayload>(&cache_path)
+        .ok()
+        .flatten();
+
     if !force {
-        if let Ok(Some(cached)) = storage::read_json::<FortniteCalendarPayload>(&cache_path) {
+        if let Some(ref cached) = stale_cached {
             if now - cached.fetched_at < CALENDAR_TTL_SECS && cached.season_number > 0 {
-                return Ok(cached);
+                return Ok(cached.clone());
             }
         }
     }
 
-    let token = if let Ok(s) = get_valid_epic_session().await {
-        s.access_token
-    } else {
-        get_app_client_token().await?
+    let token = match get_valid_epic_session().await {
+        Ok(s) => s.access_token,
+        Err(_) => match get_app_client_token().await {
+            Ok(t) => t,
+            Err(err) => {
+                if let Some(stale) = stale_cached {
+                    return Ok(stale);
+                }
+                return Err(err);
+            }
+        },
     };
 
     let client = build_http_client()?;
-    let resp = client
+    let mut resp = match client
         .get(CALENDAR_TIMELINE_URL)
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса календаря Epic: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(stale) = stale_cached {
+                return Ok(stale);
+            }
+            return Err(format!("Epic Calendar request failed: {e}"));
+        }
+    };
+
+    if matches!(resp.status().as_u16(), 401 | 403) {
+        invalidate_epic_session_cache();
+        invalidate_app_client_token_cache();
+        if let Ok(fresh_tok) = get_app_client_token().await {
+            if let Ok(retry_resp) = client
+                .get(CALENDAR_TIMELINE_URL)
+                .bearer_auth(&fresh_tok)
+                .send()
+                .await
+            {
+                resp = retry_resp;
+            }
+        }
+    }
 
     if !resp.status().is_success() {
+        if let Some(stale) = stale_cached {
+            return Ok(stale);
+        }
         return Err(format!("Epic Calendar HTTP {}", resp.status()));
     }
 

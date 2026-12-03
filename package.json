@@ -1,8 +1,8 @@
 {
-  "name": "vaultpulse",
+  "name": "dripkit",
   "private": true,
-  "version": "0.2.0",
-  "description": "Open-Source Fortnite Locker, Combo Builder, Item Shop, Ranked Telemetry & Wayland Wallpaper Widget",
+  "version": "0.3.0",
+  "description": "DripKit — Open-Source Fortnite Locker, Perceptual Combo Studio, Item Shop, Cloud Sync & Ranked Companion",
   "type": "module",
   "scripts": {
     "dev": "vite",

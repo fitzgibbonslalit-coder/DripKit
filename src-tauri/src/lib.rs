@@ -1,8 +1,7 @@
 use base64::Engine;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::menu::{Menu, MenuItem};
@@ -12,7 +11,9 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
-use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(target_os = "linux")]
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+#[cfg(target_os = "linux")]
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use vaultpulse_core::models::{
@@ -36,20 +37,32 @@ struct AppRuntimeState {
 
 fn find_desktop_widget_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("vaultpulse-desktop"));
+            candidates.push(dir.join(format!("vaultpulse-desktop{suffix}")));
             candidates.push(dir.join(format!(
-                "vaultpulse-desktop-{}",
+                "vaultpulse-desktop-{}-{}{suffix}",
+                std::env::consts::ARCH,
+                if cfg!(target_os = "linux") {
+                    "unknown-linux-gnu"
+                } else if cfg!(windows) {
+                    "pc-windows-msvc"
+                } else {
+                    std::env::consts::OS
+                }
+            )));
+            candidates.push(dir.join(format!(
+                "vaultpulse-desktop-{}{suffix}",
                 std::env::consts::ARCH
             )));
             // Dev workspace layout: <repo>/src-tauri/target/{debug,release}/vaultpulse
             if let Some(repo_root) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
                 candidates.push(
-                    repo_root.join("crates/vaultpulse-desktop/target/release/vaultpulse-desktop"),
+                    repo_root.join(format!("crates/vaultpulse-desktop/target/release/vaultpulse-desktop{suffix}")),
                 );
                 candidates.push(
-                    repo_root.join("crates/vaultpulse-desktop/target/debug/vaultpulse-desktop"),
+                    repo_root.join(format!("crates/vaultpulse-desktop/target/debug/vaultpulse-desktop{suffix}")),
                 );
             }
         }
@@ -148,6 +161,7 @@ fn apply_window_mode(window: &tauri::WebviewWindow, mode: &str) -> Result<(), St
             position_widget_corner(window, 405.0);
             #[cfg(target_os = "windows")]
             pin_window_to_desktop_bottom_win32(window, true);
+            let _ = window.show();
         }
         _ => {
             #[cfg(target_os = "windows")]
@@ -159,36 +173,77 @@ fn apply_window_mode(window: &tauri::WebviewWindow, mode: &str) -> Result<(), St
                 .set_size(Size::Logical(LogicalSize::new(1280.0, 820.0)))
                 .map_err(|e| e.to_string())?;
             let _ = window.center();
+            let _ = window.show();
+            let _ = window.set_focus();
         }
     }
-    let _ = window.show();
-    let _ = window.set_focus();
     Ok(())
 }
 
-fn open_url_in_system_browser(url: &str) {
+fn validate_external_https_url(raw: &str) -> Result<tauri::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err("Invalid external URL".to_string());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "Malformed URL".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str().unwrap_or("").is_empty() {
+        return Err("Only HTTPS URLs can be opened externally".to_string());
+    }
+    Ok(parsed)
+}
+
+fn open_url_in_system_browser(url: &str) -> Result<(), String> {
+    let validated = validate_external_https_url(url)?;
+    let safe_url = validated.as_str();
+
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        Command::new("xdg-open")
+            .arg(safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op_wide: Vec<u16> = "open\0".encode_utf16().collect();
+        let mut url_wide: Vec<u16> = safe_url.encode_utf16().collect();
+        url_wide.push(0);
+        let rc = unsafe {
+            ShellExecuteW(
+                0,
+                op_wide.as_ptr(),
+                url_wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc <= 32 {
+            return Err(format!("ShellExecuteW failed with code {rc}"));
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        Command::new("open")
+            .arg(safe_url)
+            .spawn()
+            .map_err(|e| format!("Failed to launch open: {e}"))?;
     }
+    Ok(())
 }
 
 #[tauri::command]
-fn open_external_url(url: String) {
-    open_url_in_system_browser(&url);
+fn open_external_url(url: String) -> Result<(), String> {
+    open_url_in_system_browser(&url)
 }
 
 const EPIC_REDIRECT_CAPTURE_JS: &str = r#"
 (function() {
   function checkEpicRedirect() {
+    if (location.origin !== 'https://www.epicgames.com') return;
     if (!location.pathname || !location.pathname.includes('/id/api/redirect')) return;
     var text = document.body ? (document.body.innerText || document.body.textContent || '') : '';
     if (!text || !text.includes('authorizationCode')) {
@@ -199,7 +254,7 @@ const EPIC_REDIRECT_CAPTURE_JS: &str = r#"
       var data = JSON.parse(text.trim());
       if (data && data.authorizationCode) {
         document.documentElement.style.background = '#0B0E14';
-        document.body.innerHTML = '<div style="display:flex;flex-direction:column;gap:12px;height:100vh;align-items:center;justify-content:center;background:#0B0E14;color:#00E5FF;font-family:system-ui,sans-serif;font-weight:700;font-size:15px;"><div>Подключаем арсенал Fortnite...</div></div>';
+        document.body.innerHTML = '<div style="display:flex;flex-direction:column;gap:12px;height:100vh;align-items:center;justify-content:center;background:#0B0E14;color:#00E5FF;font-family:system-ui,sans-serif;font-weight:700;font-size:15px;"><div>Connecting Fortnite Locker...</div></div>';
         location.replace('http://vaultpulse.localhost/epic-callback?code=' + encodeURIComponent(data.authorizationCode));
       }
     } catch (_) {
@@ -240,9 +295,9 @@ fn epic_open_login_window(app: AppHandle, language: String) -> Result<(), String
 
     tauri::WebviewWindowBuilder::new(&app, "epic-auth", tauri::WebviewUrl::External(parsed_url))
         .title(if language == "ru" {
-            "Вход в Epic Games — VaultPulse"
+            "Вход в Epic Games — DripKit"
         } else {
-            "Sign in with Epic Games — VaultPulse"
+            "Sign in with Epic Games — DripKit"
         })
         .inner_size(480.0, 690.0)
         .resizable(true)
@@ -282,7 +337,7 @@ fn epic_open_login_window(app: AppHandle, language: String) -> Result<(), String
 
 #[tauri::command]
 fn epic_open_auth_code_page() -> String {
-    open_url_in_system_browser(epic_auth::EPIC_AUTH_CODE_URL);
+    let _ = open_url_in_system_browser(epic_auth::EPIC_AUTH_CODE_URL);
     epic_auth::EPIC_AUTH_CODE_URL.to_string()
 }
 
@@ -297,7 +352,7 @@ async fn epic_login_with_auth_code(
 #[tauri::command]
 async fn epic_start_device_login() -> Result<EpicDeviceCodeSession, String> {
     let session = epic_auth::start_device_code_login().await?;
-    open_url_in_system_browser(&session.verification_uri_complete);
+    let _ = open_url_in_system_browser(&session.verification_uri_complete);
     Ok(session)
 }
 
@@ -423,6 +478,8 @@ async fn copy_png_to_clipboard(
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         #[cfg(target_os = "linux")]
         {
+            use std::io::Write;
+            use std::process::Stdio;
             let write_to_cmd = |program: &str, args: &[&str]| -> bool {
                 let Ok(mut child) = Command::new(program)
                     .args(args)
@@ -864,7 +921,11 @@ fn get_platform_info() -> PlatformInfo {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn handle_ipc_line(app: &AppHandle, line: &str) {
+    if line.len() > 2048 {
+        return;
+    }
     if let Ok(cmd) = serde_json::from_str::<IpcCommand>(line) {
         if let Some(win) = app.get_webview_window("main") {
             let _ = apply_window_mode(&win, "hub");
@@ -874,6 +935,11 @@ fn handle_ipc_line(app: &AppHandle, line: &str) {
 }
 
 fn spawn_ipc_listener(app: AppHandle) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+    }
+
     #[cfg(target_os = "linux")]
     {
         let app_unix = app.clone();
@@ -890,7 +956,22 @@ fn spawn_ipc_listener(app: AppHandle) {
             while let Ok((stream, _)) = listener.accept().await {
                 let app_clone = app_unix.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut reader = BufReader::new(stream).lines();
+                    let mut reader = BufReader::new(stream.take(4096)).lines();
+                    if let Ok(Some(line)) = reader.next_line().await {
+                        handle_ipc_line(&app_clone, &line);
+                    }
+                });
+            }
+        });
+
+        tauri::async_runtime::spawn(async move {
+            let Ok(listener) = TcpListener::bind(storage::STUDIO_IPC_ADDR).await else {
+                return;
+            };
+            while let Ok((stream, _)) = listener.accept().await {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut reader = BufReader::new(stream.take(4096)).lines();
                     if let Ok(Some(line)) = reader.next_line().await {
                         handle_ipc_line(&app_clone, &line);
                     }
@@ -898,21 +979,6 @@ fn spawn_ipc_listener(app: AppHandle) {
             }
         });
     }
-
-    tauri::async_runtime::spawn(async move {
-        let Ok(listener) = TcpListener::bind(storage::STUDIO_IPC_ADDR).await else {
-            return;
-        };
-        while let Ok((stream, _)) = listener.accept().await {
-            let app_clone = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut reader = BufReader::new(stream).lines();
-                if let Ok(Some(line)) = reader.next_line().await {
-                    handle_ipc_line(&app_clone, &line);
-                }
-            });
-        }
-    });
 }
 
 pub fn run() {
@@ -1038,6 +1104,8 @@ pub fn run() {
 
                 if is_autostart && saved.settings.start_mode == "tray" {
                     let _ = window.hide();
+                } else if saved.settings.start_mode == "widget" {
+                    let _ = apply_window_mode(&window, "widget");
                 } else {
                     let _ = apply_window_mode(&window, "hub");
                 }
@@ -1068,7 +1136,7 @@ pub fn run() {
             let quit = MenuItem::with_id(
                 app,
                 "quit",
-                if is_ru { "Выйти из VaultPulse" } else { "Quit VaultPulse" },
+                if is_ru { "Выйти из DripKit" } else { "Quit DripKit" },
                 true,
                 None::<&str>,
             )?;
@@ -1076,7 +1144,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("VaultPulse — Fortnite Locker & Shop")
+                .tooltip("DripKit — Fortnite Locker & Shop")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_combo" => {
@@ -1198,5 +1266,5 @@ pub fn run() {
             get_platform_info,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running VaultPulse");
+        .expect("error while running DripKit");
 }

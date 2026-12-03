@@ -31,7 +31,6 @@ function fnv1aHex4(bytes: Uint8Array): string {
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
-  // Chunked 1-byte-per-code-unit binary string for `btoa` (Modern Web Guidance `js` compliant)
   let bin = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -59,8 +58,8 @@ function sanitizeField(val: string | null | undefined, maxLen = 80): string {
 }
 
 /**
- * Encodes a 7-slot Fortnite combo + Edit Styles into a compact self-contained offline code:
- * `VP1-<base64url>.<fnv4>`
+ * Encodes a 7-slot Fortnite combo + Edit Styles into a compact self-contained code:
+ * `DK1-<base64url>.<fnv4>` (backwards compatible with legacy `VP1-...` on decode).
  */
 export function encodeComboShareCode(combo: ShareableComboPayload): string {
   const variantsStr = Object.entries(combo.variants ?? {})
@@ -83,7 +82,7 @@ export function encodeComboShareCode(combo: ShareableComboPayload): string {
   ].join('|');
 
   const bytes = utf8Encoder.encode(wire);
-  return `VP1-${bytesToBase64Url(bytes)}.${fnv1aHex4(bytes)}`;
+  return `DK1-${bytesToBase64Url(bytes)}.${fnv1aHex4(bytes)}`;
 }
 
 export function encodeSavedComboCode(combo: SavedCombo): string {
@@ -118,9 +117,9 @@ export function encodeGamePresetCode(preset: ActiveLobbyLoadout): string | null 
 
 export function decodeComboShareCode(token: string): ShareableComboPayload {
   const trimmed = token.trim();
-  const match = /^VP1-([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})$/.exec(trimmed);
+  const match = /^(?:DK1|VP1)-([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})$/.exec(trimmed);
   if (!match) {
-    throw new Error('Invalid VP1 share code format');
+    throw new Error('Invalid DK1/VP1 share code format');
   }
   const [, b64, expectedCrc] = match;
   const bytes = base64UrlToBytes(b64);
@@ -132,7 +131,7 @@ export function decodeComboShareCode(token: string): ShareableComboPayload {
   const wire = utf8Decoder.decode(bytes);
   const parts = wire.split('|');
   if (parts[0] !== '1' || parts.length < 10) {
-    throw new Error('Unsupported VP1 share code version');
+    throw new Error('Unsupported share code version');
   }
 
   const outfitId = parts[3]?.trim() ?? '';
@@ -170,10 +169,10 @@ export function decodeComboShareCode(token: string): ShareableComboPayload {
 }
 
 /**
- * Extracts and decodes all `VP1-...` tokens found inside arbitrary pasted chat/Discord text.
+ * Extracts and decodes all `DK1-...` or `VP1-...` tokens found inside arbitrary pasted chat/Discord text.
  */
 export function extractComboShareCodesFromText(text: string): ShareableComboPayload[] {
-  const re = /VP1-[A-Za-z0-9_-]+\.[0-9a-fA-F]{4}/g;
+  const re = /(?:DK1|VP1)-[A-Za-z0-9_-]+\.[0-9a-fA-F]{4}/g;
   const matches = text.match(re) ?? [];
   const results: ShareableComboPayload[] = [];
   for (const raw of matches) {
@@ -184,7 +183,6 @@ export function extractComboShareCodesFromText(text: string): ShareableComboPayl
     }
   }
   if (results.length === 0 && text.trim()) {
-    // Throw a descriptive error when user pasted a single malformed token
     results.push(decodeComboShareCode(text.trim()));
   }
   return results;
@@ -208,7 +206,7 @@ export function payloadToSavedCombo(p: ShareableComboPayload, idxOffset = 0): Sa
 }
 
 export interface PresetPackEnvelope {
-  kind: 'vaultpulse-preset-pack';
+  kind: 'dripkit-preset-pack' | 'vaultpulse-preset-pack';
   version: 1;
   exportedAt: string;
   count: number;
@@ -216,9 +214,9 @@ export interface PresetPackEnvelope {
   codes: string[];
 }
 
-export function exportPresetPackDownload(combos: SavedCombo[], filenamePrefix = 'vaultpulse-combos') {
+export function exportPresetPackDownload(combos: SavedCombo[], filenamePrefix = 'dripkit-combos') {
   const payload: PresetPackEnvelope = {
-    kind: 'vaultpulse-preset-pack',
+    kind: 'dripkit-preset-pack',
     version: 1,
     exportedAt: new Date().toISOString(),
     count: combos.length,
@@ -229,14 +227,19 @@ export function exportPresetPackDownload(combos: SavedCombo[], filenamePrefix = 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.vppack.json`;
+  a.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.dkpack.json`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
 export function parsePresetPackFile(raw: string): SavedCombo[] {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('VP1-') || trimmed.includes('VP1-')) {
+  if (
+    trimmed.startsWith('DK1-') ||
+    trimmed.includes('DK1-') ||
+    trimmed.startsWith('VP1-') ||
+    trimmed.includes('VP1-')
+  ) {
     try {
       const parsedJson = JSON.parse(trimmed) as Partial<PresetPackEnvelope>;
       if (Array.isArray(parsedJson?.combos)) {
@@ -245,7 +248,6 @@ export function parsePresetPackFile(raw: string): SavedCombo[] {
         );
       }
     } catch {
-      // Plain text list of VP1 codes
       return extractComboShareCodesFromText(trimmed).map((p, i) => payloadToSavedCombo(p, i));
     }
   }
@@ -260,9 +262,6 @@ export function parsePresetPackFile(raw: string): SavedCombo[] {
   );
 }
 
-/**
- * Reliable text clipboard helper with synchronous fallback (Modern Web Guidance `copy-button`).
- */
 export async function copyTextReliable(text: string): Promise<boolean> {
   if (!text) return false;
   try {

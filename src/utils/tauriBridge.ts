@@ -51,9 +51,32 @@ export const DEFAULT_USER_STATE: UserState = {
   lastNotifiedShopDate: null,
 };
 
-const LOCAL_STORAGE_KEY = 'vaultpulse_browser_state_v2';
+const LOCAL_STORAGE_KEY = 'dripkit_browser_state_v3';
+const LEGACY_STORAGE_KEY = 'vaultpulse_browser_state_v2';
+
+function detectBrowserPlatform(): string {
+  if (typeof navigator === 'undefined') return 'windows';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac')) return 'macos';
+  return 'linux';
+}
 
 export async function fetchShop(language: Language, forceRefresh = false): Promise<ShopResponse> {
+  if (!isTauriEnv()) {
+    const resp = await fetch(
+      `https://fortnite-api.com/v2/shop?language=${language}&responseFlags=4`
+    );
+    if (!resp.ok) throw new Error(`Shop HTTP ${resp.status}`);
+    return {
+      date: new Date().toISOString(),
+      vbuckIcon: null,
+      language,
+      fetchedAt: Math.floor(Date.now() / 1000),
+      totalEntries: 0,
+      items: [],
+    };
+  }
   return invoke<ShopResponse>('get_shop', { language, forceRefresh });
 }
 
@@ -61,6 +84,15 @@ export async function fetchNewCosmetics(
   language: Language,
   forceRefresh = false
 ): Promise<NewCosmeticsResponse> {
+  if (!isTauriEnv()) {
+    return {
+      build: 'Web Preview',
+      date: new Date().toISOString(),
+      language,
+      fetchedAt: Math.floor(Date.now() / 1000),
+      items: [],
+    };
+  }
   return invoke<NewCosmeticsResponse>('get_new_cosmetics', { language, forceRefresh });
 }
 
@@ -68,6 +100,9 @@ export async function fetchCatalog(
   language: Language,
   forceRefresh = false
 ): Promise<CatalogResponse> {
+  if (!isTauriEnv()) {
+    return { language, fetchedAt: Math.floor(Date.now() / 1000), total: 0, items: [] };
+  }
   return invoke<CatalogResponse>('get_catalog', { language, forceRefresh });
 }
 
@@ -84,6 +119,19 @@ export async function queryCatalogPage(
   ownedIds: string[],
   wishlistIds: string[]
 ): Promise<CatalogPageResponse> {
+  if (!isTauriEnv()) {
+    return {
+      total: 0,
+      poolTotal: 0,
+      items: [],
+      typeCounts: {},
+      rarityCounts: {},
+      chapters: [],
+      exclusiveOwnedCount: 0,
+      rarestOwnedName: null,
+      rarestOwnedDays: 0,
+    };
+  }
   return invoke<CatalogPageResponse>('query_catalog_page', {
     params,
     ownedIds,
@@ -103,6 +151,9 @@ export async function fetchEpicFullDashboard(
   language: Language,
   forceRefresh = false
 ): Promise<EpicFullDashboard> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic telemetry requires the DripKit desktop runtime.');
+  }
   return invoke<EpicFullDashboard>('get_epic_full_dashboard', { language, forceRefresh });
 }
 
@@ -116,6 +167,9 @@ export async function equipComboInFortnite(slots: {
   contrailId?: string | null;
   outfitVariants?: EquipVariantChoice[];
 }): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error('Equipping cosmetics requires the DripKit desktop runtime.');
+  }
   return invoke<string>('equip_combo_in_fortnite', slots);
 }
 
@@ -123,12 +177,26 @@ export async function lookupPlayerProfile(params: {
   accountId?: string;
   displayName?: string;
 }): Promise<FriendComparisonProfile> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic player lookup requires the DripKit desktop runtime.');
+  }
   return invoke<FriendComparisonProfile>('lookup_player_profile', params);
 }
 
 export async function fetchFortniteCalendar(
   forceRefresh = false
 ): Promise<FortniteCalendarPayload> {
+  if (!isTauriEnv()) {
+    return {
+      fetchedAt: Math.floor(Date.now() / 1000),
+      seasonNumber: 0,
+      seasonBegin: null,
+      seasonEnd: null,
+      dailyStoreEnd: null,
+      stwWeeklyStoreEnd: null,
+      activeEvents: [],
+    };
+  }
   return invoke<FortniteCalendarPayload>('get_fortnite_calendar', { forceRefresh });
 }
 
@@ -136,6 +204,26 @@ export async function copyPngBlobOrDataUrl(canvas: HTMLCanvasElement): Promise<v
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob((b) => resolve(b), 'image/png')
   );
+
+  // Use Web Clipboard API first on Windows/macOS so transient user activation is preserved
+  // without serializing multi-megabyte byte arrays over IPC.
+  const isLinuxDesktop =
+    typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('linux');
+
+  if (
+    !isLinuxDesktop &&
+    blob &&
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard?.write &&
+    typeof ClipboardItem !== 'undefined'
+  ) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return;
+    } catch {
+      // Fall through to native Tauri clipboard command if available
+    }
+  }
 
   if (isTauriEnv()) {
     try {
@@ -209,6 +297,9 @@ export async function loadCanvasImageFast(
 }
 
 export async function setSupportACreator(slug: string): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error('Setting Support-A-Creator requires the DripKit desktop runtime.');
+  }
   return invoke<string>('set_sac_code', { slug });
 }
 
@@ -216,6 +307,9 @@ export async function purchaseShopCosmetic(
   cosmeticId: string,
   expectedPrice: number
 ): Promise<number> {
+  if (!isTauriEnv()) {
+    throw new Error('Purchasing cosmetics requires the DripKit desktop runtime.');
+  }
   return invoke<number>('purchase_shop_cosmetic', { cosmeticId, expectedPrice });
 }
 
@@ -239,6 +333,15 @@ export async function fetchIslandAndNews(
   language: Language,
   forceRefresh = false
 ): Promise<IslandNewsPayload> {
+  if (!isTauriEnv()) {
+    return {
+      fetchedAt: Math.floor(Date.now() / 1000),
+      mapImagePois: null,
+      mapImageBlank: null,
+      pois: [],
+      news: [],
+    };
+  }
   return invoke<IslandNewsPayload>('get_island_and_news', { language, forceRefresh });
 }
 
@@ -290,6 +393,7 @@ export async function listenEpicAuthEvents(
 }
 
 export async function epicOpenAuthCodePage(): Promise<string> {
+  if (!isTauriEnv()) return '';
   return invoke<string>('epic_open_auth_code_page');
 }
 
@@ -297,10 +401,16 @@ export async function epicLoginWithAuthCode(
   codeInput: string,
   language: Language
 ): Promise<EpicSyncResult> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic login requires the DripKit desktop runtime.');
+  }
   return invoke<EpicSyncResult>('epic_login_with_auth_code', { codeInput, language });
 }
 
 export async function epicStartDeviceLogin(): Promise<EpicDeviceCodeSession> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic device login requires the DripKit desktop runtime.');
+  }
   return invoke<EpicDeviceCodeSession>('epic_start_device_login');
 }
 
@@ -308,23 +418,34 @@ export async function epicPollDeviceLogin(
   deviceCode: string,
   language: Language
 ): Promise<EpicPollStatus> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic device login requires the DripKit desktop runtime.');
+  }
   return invoke<EpicPollStatus>('epic_poll_device_login', { deviceCode, language });
 }
 
 export async function epicResyncLocker(language: Language): Promise<EpicSyncResult> {
+  if (!isTauriEnv()) {
+    throw new Error('Epic resync requires the DripKit desktop runtime.');
+  }
   return invoke<EpicSyncResult>('epic_resync_locker', { language });
 }
 
 export async function epicLogout(): Promise<void> {
+  if (!isTauriEnv()) return;
   await invoke('epic_logout');
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('https://')) {
+    throw new Error('Only HTTPS external links are permitted');
+  }
   if (!isTauriEnv()) {
-    window.open(url, '_blank');
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
     return;
   }
-  await invoke('open_external_url', { url });
+  await invoke('open_external_url', { url: trimmed });
 }
 
 export async function fetchImageDataUrl(id: string, url: string): Promise<string> {
@@ -350,7 +471,8 @@ export async function isNativeDesktopWidgetRunning(): Promise<boolean> {
 export async function loadUserState(): Promise<UserState> {
   if (!isTauriEnv()) {
     try {
-      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const raw =
+        localStorage.getItem(LOCAL_STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
       if (raw) return { ...DEFAULT_USER_STATE, ...JSON.parse(raw) };
     } catch {
       // ignore
@@ -404,9 +526,10 @@ export async function sendDesktopNotification(title: string, body: string): Prom
 
 export async function getPlatformInfo(): Promise<PlatformInfo> {
   if (!isTauriEnv()) {
+    const os = detectBrowserPlatform();
     return {
-      os: 'linux',
-      isWayland: true,
+      os,
+      isWayland: false,
       isHyprland: false,
       desktop: 'web',
       desktopWidgetAvailable: false,

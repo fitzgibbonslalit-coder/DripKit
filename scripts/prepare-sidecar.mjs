@@ -8,21 +8,36 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const isRelease = process.argv.includes('--release');
-const isOffline = process.env.VAULTPULSE_OFFLINE === '1';
+const isOffline = process.env.VAULTPULSE_OFFLINE === '1' || process.env.DRIPKIT_OFFLINE === '1';
 
-const rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
-const hostLine = rustcInfo
-  .split(/\r?\n/)
-  .find((line) => line.startsWith('host:'));
-if (!hostLine) {
-  throw new Error('Could not determine Rust host target triple from `rustc -vV`.');
+const targetFlagIdx = process.argv.indexOf('--target');
+const explicitTarget =
+  (targetFlagIdx !== -1 && process.argv[targetFlagIdx + 1]) ||
+  process.env.TAURI_ENV_TARGET_TRIPLE ||
+  '';
+
+function resolveTargetTriple() {
+  if (explicitTarget.trim()) {
+    return explicitTarget.trim();
+  }
+  const rustcInfo = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+  const hostLine = rustcInfo
+    .split(/\r?\n/)
+    .find((line) => line.startsWith('host:'));
+  if (!hostLine) {
+    throw new Error('Could not determine Rust host target triple from `rustc -vV`.');
+  }
+  return hostLine.slice('host:'.length).trim();
 }
-const triple = hostLine.slice('host:'.length).trim();
+
+const triple = resolveTargetTriple();
+const hasCustomTarget = Boolean(explicitTarget.trim());
 
 const cargoArgs = [
   'build',
   ...(isRelease ? ['--release'] : []),
   ...(isOffline ? ['--offline'] : []),
+  ...(hasCustomTarget ? ['--target', triple] : []),
   '--manifest-path',
   path.join(ROOT_DIR, 'crates/vaultpulse-desktop/Cargo.toml'),
 ];
@@ -38,12 +53,21 @@ if (buildRes.status !== 0) {
 
 const exeSuffix = triple.includes('windows') ? '.exe' : '';
 const profileDir = isRelease ? 'release' : 'debug';
-const srcBin = path.join(
-  ROOT_DIR,
-  'crates/vaultpulse-desktop/target',
-  profileDir,
-  `vaultpulse-desktop${exeSuffix}`,
-);
+const srcBin = hasCustomTarget
+  ? path.join(
+      ROOT_DIR,
+      'crates/vaultpulse-desktop/target',
+      triple,
+      profileDir,
+      `vaultpulse-desktop${exeSuffix}`,
+    )
+  : path.join(
+      ROOT_DIR,
+      'crates/vaultpulse-desktop/target',
+      profileDir,
+      `vaultpulse-desktop${exeSuffix}`,
+    );
+
 if (!fs.existsSync(srcBin)) {
   throw new Error(`Built sidecar binary not found at: ${srcBin}`);
 }

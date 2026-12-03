@@ -19,6 +19,7 @@ import type {
   ShopResponse,
   UserState,
 } from './types/fortnite';
+import type { CloudUserSummary } from './types/supabase';
 import {
   computeShopMatchesNative,
   DEFAULT_USER_STATE,
@@ -49,6 +50,15 @@ import {
   setAutostart,
   toggleNativeDesktopWidget,
 } from './utils/tauriBridge';
+import {
+  deletePresetFromCloud,
+  getCloudUser,
+  isSupabaseConfigured,
+  pullStateFromCloud,
+  subscribeCloudAuth,
+  syncStateToCloud,
+  syncTodayShopToCloud,
+} from './utils/supabaseClient';
 import { getPaletteSourceUrl } from './utils/rarityVisuals';
 import { computeShopMatchesForLocker } from './utils/colorMatch';
 import { HubView, type HubTab } from './components/HubView';
@@ -66,6 +76,11 @@ const SettingsModal = lazy(() =>
 );
 
 function getTodaySessionKey(accountId: string): string {
+  const todayStr = new Date().toLocaleDateString('sv-SE');
+  return `dripkit_session_${accountId}_${todayStr}`;
+}
+
+function getLegacySessionKey(accountId: string): string {
   const todayStr = new Date().toLocaleDateString('sv-SE');
   return `vaultpulse_session_${accountId}_${todayStr}`;
 }
@@ -97,19 +112,21 @@ export default function App() {
   const [stateLoaded, setStateLoaded] = useState(false);
   const [hubTab, setHubTab] = useState<HubTab>('combo');
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo>({
-    os: 'linux',
-    isWayland: true,
+    os: 'windows',
+    isWayland: false,
     isHyprland: false,
-    desktop: 'linux',
+    desktop: 'windows',
     desktopWidgetAvailable: false,
   });
   const [nativeWidgetRunning, setNativeWidgetRunning] = useState(false);
 
   const [shop, setShop] = useState<ShopResponse | null>(null);
+  const [shopError, setShopError] = useState<string | null>(null);
   const [newCosmetics, setNewCosmetics] = useState<NewCosmeticsResponse | null>(null);
   const [lockerItems, setLockerItems] = useState<CosmeticItem[]>([]);
   const [epicDashboard, setEpicDashboard] = useState<EpicFullDashboard | null>(null);
   const [palettes, setPalettes] = useState<PaletteMap>({});
+  const [cloudUser, setCloudUser] = useState<CloudUserSummary | null>(null);
 
   const [loadingShop, setLoadingShop] = useState(false);
   const [loadingLocker, setLoadingLocker] = useState(false);
@@ -131,6 +148,9 @@ export default function App() {
   const inflightPaletteIds = useRef<Set<string>>(new Set());
   const palettesRef = useRef<PaletteMap>(palettes);
   palettesRef.current = palettes;
+
+  const syncedShopDayRef = useRef<string | null>(null);
+  const cloudInitialPulledForUserRef = useRef<string | null>(null);
 
   const lang: Language = userState.settings.language;
   const soundFxRef = useRef(userState.settings.soundFx);
@@ -267,10 +287,10 @@ export default function App() {
         loadUserState().catch(() => DEFAULT_USER_STATE),
         loadAllCachedPalettes().catch(() => ({})),
         getPlatformInfo().catch(() => ({
-          os: 'linux',
-          isWayland: true,
+          os: 'windows',
+          isWayland: false,
           isHyprland: false,
-          desktop: 'linux',
+          desktop: 'windows',
           desktopWidgetAvailable: false,
         })),
         isNativeDesktopWidgetRunning().catch(() => false),
@@ -302,6 +322,79 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleDesktopIpcCommand]);
 
+  // Subscribe to DripKit Cloud (Supabase) auth state
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let mounted = true;
+    void getCloudUser().then((u) => {
+      if (mounted) setCloudUser(u);
+    });
+    const unsub = subscribeCloudAuth((u) => {
+      if (mounted) setCloudUser(u);
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, []);
+
+  const persistState = useCallback((updater: (prev: UserState) => UserState) => {
+    setUserState((prev) => {
+      const next = updater(prev);
+      void saveUserState(next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleApplyCloudPull = useCallback(
+    (pulled: { lockerIds: string[]; wishlistIds: string[]; savedCombos: SavedCombo[] }) => {
+      persistState((prev) => {
+        const mergedLocker = Array.from(new Set([...prev.lockerIds, ...pulled.lockerIds]));
+        const mergedWishlist = Array.from(new Set([...prev.wishlistIds, ...pulled.wishlistIds]));
+        const existingIds = new Set(prev.savedCombos.map((c) => c.id));
+        const extraCombos = pulled.savedCombos.filter((c) => !existingIds.has(c.id));
+        return {
+          ...prev,
+          lockerIds: mergedLocker,
+          wishlistIds: mergedWishlist,
+          savedCombos: [...prev.savedCombos, ...extraCombos].slice(0, 200),
+        };
+      });
+    },
+    [persistState]
+  );
+
+  // Pull cloud presets/wishlist once when user signs into DripKit Cloud
+  useEffect(() => {
+    if (!stateLoaded || !cloudUser) return;
+    if (cloudInitialPulledForUserRef.current === cloudUser.id) return;
+    cloudInitialPulledForUserRef.current = cloudUser.id;
+    void pullStateFromCloud()
+      .then((pulled) => {
+        if (pulled) {
+          handleApplyCloudPull(pulled);
+        }
+      })
+      .catch(() => {});
+  }, [stateLoaded, cloudUser, handleApplyCloudPull]);
+
+  // Debounced background push to DripKit Cloud when userState changes while signed in
+  useEffect(() => {
+    if (!stateLoaded || !cloudUser) return;
+    const tId = setTimeout(() => {
+      void syncStateToCloud(userState).catch(() => {});
+    }, 2200);
+    return () => clearTimeout(tId);
+  }, [
+    stateLoaded,
+    cloudUser,
+    userState.lockerIds,
+    userState.wishlistIds,
+    userState.savedCombos,
+    userState.epicAccount,
+    userState.settings.language,
+  ]);
+
   // Gently load Epic Full Dashboard 1.4s after startup if Epic account is linked + 3-min telemetry auto-refresh
   useEffect(() => {
     if (!stateLoaded || !userState.epicAccount) return;
@@ -323,8 +416,9 @@ export default function App() {
     setSessionBaseline((prev) => {
       if (prev && prev.accountId === epicDashboard.accountId) return prev;
       const key = getTodaySessionKey(epicDashboard.accountId);
+      const legacyKey = getLegacySessionKey(epicDashboard.accountId);
       try {
-        const raw = localStorage.getItem(key);
+        const raw = localStorage.getItem(key) ?? localStorage.getItem(legacyKey);
         if (raw) {
           const parsed = JSON.parse(raw) as SessionDeltaSummary;
           if (parsed && parsed.accountId === epicDashboard.accountId) return parsed;
@@ -357,9 +451,13 @@ export default function App() {
     );
   }, [epicDashboard, lang, showTempToast]);
 
-  // Also ensure dashboard loads immediately if user clicks Career or Wallet tab
   useEffect(() => {
-    if ((hubTab === 'career' || hubTab === 'wallet') && userState.epicAccount && !epicDashboard && !loadingDashboard) {
+    if (
+      (hubTab === 'career' || hubTab === 'wallet') &&
+      userState.epicAccount &&
+      !epicDashboard &&
+      !loadingDashboard
+    ) {
       void loadDashboard(lang, false);
     }
   }, [hubTab, userState.epicAccount, epicDashboard, loadingDashboard, lang, loadDashboard]);
@@ -385,14 +483,6 @@ export default function App() {
     }
   }, [pendingInspectId, shop, newCosmetics, lockerItems, stateLoaded, lang]);
 
-  const persistState = useCallback((updater: (prev: UserState) => UserState) => {
-    setUserState((prev) => {
-      const next = updater(prev);
-      void saveUserState(next).catch(() => {});
-      return next;
-    });
-  }, []);
-
   const requestPalettes = useCallback(async (reqs: { id: string; url: string }[]) => {
     const cur = palettesRef.current;
     const filtered = reqs.filter(
@@ -414,15 +504,28 @@ export default function App() {
 
   const loadCoreData = useCallback(async (language: Language, force = false) => {
     setLoadingShop(true);
+    setShopError(null);
     try {
-      const [shopData, newData] = await Promise.all([
+      const [shopRes, newRes] = await Promise.allSettled([
         fetchShop(language, force),
         fetchNewCosmetics(language, force),
       ]);
-      setShop(shopData);
-      setNewCosmetics(newData);
-    } catch {
-      // ignore
+
+      if (shopRes.status === 'fulfilled') {
+        setShop(shopRes.value);
+        if (syncedShopDayRef.current !== shopRes.value.date) {
+          syncedShopDayRef.current = shopRes.value.date;
+          void syncTodayShopToCloud(shopRes.value);
+        }
+      } else {
+        setShopError(
+          shopRes.reason instanceof Error ? shopRes.reason.message : String(shopRes.reason)
+        );
+      }
+
+      if (newRes.status === 'fulfilled') {
+        setNewCosmetics(newRes.value);
+      }
     } finally {
       setLoadingShop(false);
     }
@@ -494,7 +597,7 @@ export default function App() {
       .map((h) => h.item.name)
       .join(', ');
     void sendDesktopNotification(
-      'VaultPulse — Wishlist Hit!',
+      'DripKit — Wishlist Hit!',
       `${t(lang, 'wishlistHitBanner')} ${names}`
     );
     persistState((prev) => ({ ...prev, lastNotifiedShopDate: shop.date }));
@@ -642,7 +745,9 @@ export default function App() {
         const exists = prev.wishlistIds.includes(id);
         return {
           ...prev,
-          wishlistIds: exists ? prev.wishlistIds.filter((x) => x !== id) : [...prev.wishlistIds, id],
+          wishlistIds: exists
+            ? prev.wishlistIds.filter((x) => x !== id)
+            : [...prev.wishlistIds, id],
         };
       });
     },
@@ -770,6 +875,7 @@ export default function App() {
         ...prev,
         savedCombos: prev.savedCombos.filter((c) => c.id !== id),
       }));
+      void deletePresetFromCloud(id);
     },
     [persistState]
   );
@@ -811,7 +917,15 @@ export default function App() {
     if (userState.epicAccount) {
       void loadDashboard(lang, true);
     }
-  }, [loadCoreData, loadLockerSlice, loadDashboard, lang, userState.lockerIds, userState.wishlistIds, userState.epicAccount]);
+  }, [
+    loadCoreData,
+    loadLockerSlice,
+    loadDashboard,
+    lang,
+    userState.lockerIds,
+    userState.wishlistIds,
+    userState.epicAccount,
+  ]);
 
   const handleRefreshDashboard = useCallback(() => {
     void loadDashboard(lang, true);
@@ -840,138 +954,140 @@ export default function App() {
     <LazyMotion features={domMax} strict>
       <div className="h-screen w-screen overflow-hidden bg-[#0B0E14]">
         <HubView
-        lang={lang}
-        soundEnabled={userState.settings.soundFx}
-        activeTab={hubTab}
-        epicAccount={userState.epicAccount}
-        epicDashboard={epicDashboard}
-        loadingDashboard={loadingDashboard}
-        syncingEpic={syncingEpic}
-        shop={shop}
-        newCosmetics={newCosmetics}
-        lockerItems={lockerItems}
-        ownedIds={userState.lockerIds}
-        wishlistIds={userState.wishlistIds}
-        shopMatches={shopMatches}
-        palettes={palettes}
-        ownedSet={ownedSet}
-        wishlistSet={wishlistSet}
-        savedCombos={userState.savedCombos}
-        comboInitialEquipItem={comboInitialEquipItem}
-        platformInfo={platformInfo}
-        nativeWidgetRunning={nativeWidgetRunning}
-        loadingShop={loadingShop}
-        loadingLocker={loadingLocker}
-        onChangeTab={setHubTab}
-        onOpenEpicLogin={handleOpenEpicLogin}
-        onResyncEpic={handleResyncEpic}
-        onRefreshDashboard={handleRefreshDashboard}
-        onEquipInFortnite={handleEquipInFortnite}
-        sessionBaseline={sessionBaseline}
-        onResetSessionBaseline={handleResetSessionBaseline}
-        onNotifyToast={handleNotifyToast}
-        onOpenCommandPalette={handleOpenCommandPalette}
-        pendingDuelFriend={pendingDuelFriend}
-        onConsumedDuelFriend={handleConsumedDuelFriend}
-        onLogoutEpic={handleLogoutEpic}
-        onToggleNativeDesktopWidget={handleToggleDesktopWidget}
-        onToggleSound={handleToggleSound}
-        onHideToTray={handleHideToTray}
-        closeToTray={userState.settings.closeToTray}
-        onCloseWindow={handleCloseWindow}
-        onToggleLang={handleToggleLang}
-        onRefresh={handleRefresh}
-        onOpenSettings={handleOpenSettings}
-        onSelectItem={handleSelectItem}
-        onToggleOwned={handleToggleOwned}
-        onToggleWishlist={handleToggleWishlist}
-        onRequestPalettes={requestPalettes}
-        onSaveCombo={handleSaveCombo}
-        onImportCombos={handleImportCombos}
-        onUpdateCombo={handleUpdateCombo}
-        onDeleteCombo={handleDeleteCombo}
-        onInspectById={setPendingInspectId}
-      />
+          lang={lang}
+          soundEnabled={userState.settings.soundFx}
+          activeTab={hubTab}
+          epicAccount={userState.epicAccount}
+          epicDashboard={epicDashboard}
+          loadingDashboard={loadingDashboard}
+          syncingEpic={syncingEpic}
+          shop={shop}
+          shopError={shopError}
+          newCosmetics={newCosmetics}
+          lockerItems={lockerItems}
+          ownedIds={userState.lockerIds}
+          wishlistIds={userState.wishlistIds}
+          shopMatches={shopMatches}
+          palettes={palettes}
+          ownedSet={ownedSet}
+          wishlistSet={wishlistSet}
+          savedCombos={userState.savedCombos}
+          comboInitialEquipItem={comboInitialEquipItem}
+          platformInfo={platformInfo}
+          nativeWidgetRunning={nativeWidgetRunning}
+          loadingShop={loadingShop}
+          loadingLocker={loadingLocker}
+          onChangeTab={setHubTab}
+          onOpenEpicLogin={handleOpenEpicLogin}
+          onResyncEpic={handleResyncEpic}
+          onRefreshDashboard={handleRefreshDashboard}
+          onEquipInFortnite={handleEquipInFortnite}
+          sessionBaseline={sessionBaseline}
+          onResetSessionBaseline={handleResetSessionBaseline}
+          onNotifyToast={handleNotifyToast}
+          onOpenCommandPalette={handleOpenCommandPalette}
+          pendingDuelFriend={pendingDuelFriend}
+          onConsumedDuelFriend={handleConsumedDuelFriend}
+          onLogoutEpic={handleLogoutEpic}
+          onToggleNativeDesktopWidget={handleToggleDesktopWidget}
+          onToggleSound={handleToggleSound}
+          onHideToTray={handleHideToTray}
+          closeToTray={userState.settings.closeToTray}
+          onCloseWindow={handleCloseWindow}
+          onToggleLang={handleToggleLang}
+          onRefresh={handleRefresh}
+          onOpenSettings={handleOpenSettings}
+          onSelectItem={handleSelectItem}
+          onToggleOwned={handleToggleOwned}
+          onToggleWishlist={handleToggleWishlist}
+          onRequestPalettes={requestPalettes}
+          onSaveCombo={handleSaveCombo}
+          onImportCombos={handleImportCombos}
+          onUpdateCombo={handleUpdateCombo}
+          onDeleteCombo={handleDeleteCombo}
+          onInspectById={setPendingInspectId}
+        />
 
-      {toast && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl border shadow-2xl flex items-center gap-2.5 text-xs font-display font-bold animate-modal-in ${
-            toast.kind === 'ok'
-              ? 'bg-[#101A17] border-[#00E676]/60 text-[#5CFFAC]'
-              : toast.kind === 'err'
-                ? 'bg-[#1F1216] border-rose-500/60 text-rose-200'
-                : 'bg-[#101622] border-[#00E5FF]/60 text-[#00E5FF]'
-          }`}
-        >
-          {toast.kind === 'sync' && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
-          {toast.kind === 'ok' && <Check className="w-4 h-4 text-[#00E676] shrink-0" />}
-          <span>{toast.text}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer ml-1"
+        {toast && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl border shadow-2xl flex items-center gap-2.5 text-xs font-display font-bold animate-modal-in ${
+              toast.kind === 'ok'
+                ? 'bg-[#101A17] border-[#00E676]/60 text-[#5CFFAC]'
+                : toast.kind === 'err'
+                  ? 'bg-[#1F1216] border-rose-500/60 text-rose-200'
+                  : 'bg-[#101622] border-[#00E5FF]/60 text-[#00E5FF]'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      <Suspense fallback={null}>
-        {selectedModal && (
-          <CosmeticModal
-            item={selectedModal.item}
-            shopEntry={selectedModal.shopEntry}
-            palette={palettes[selectedModal.item.id]}
-            lang={lang}
-            isOwned={ownedSet.has(selectedModal.item.id)}
-            isWishlisted={wishlistSet.has(selectedModal.item.id)}
-            epicAccount={userState.epicAccount}
-            unlockedTags={epicDashboard?.unlockedVariants[selectedModal.item.id]}
-            onClose={() => setSelectedModal(null)}
-            onToggleOwned={() => handleToggleOwned(selectedModal.item.id)}
-            onToggleWishlist={() => handleToggleWishlist(selectedModal.item.id)}
-            onPurchaseWithVbucks={handlePurchaseShopItem}
-            onTryInCombo={() => {
-              const item = selectedModal.item;
-              playUiSound('equip', userState.settings.soundFx);
-              setComboInitialEquipItem(item);
-              setSelectedModal(null);
-              setHubTab('combo');
-            }}
-          />
+            {toast.kind === 'sync' && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+            {toast.kind === 'ok' && <Check className="w-4 h-4 text-[#00E676] shrink-0" />}
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="p-0.5 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer ml-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
 
-        {commandPaletteOpen && (
-          <CommandPaletteModal
-            lang={lang}
-            lockerItems={lockerItems}
-            shopItems={shop?.items ?? []}
-            friends={epicDashboard?.friends ?? []}
-            onClose={() => setCommandPaletteOpen(false)}
-            onNavigateTab={(tab) => setHubTab(tab)}
-            onRefreshAll={handleRefresh}
-            onSelectCosmetic={(item, shopEntry) => handleSelectItem(item, shopEntry)}
-            onDuelFriend={(fr) => {
-              setPendingDuelFriend(fr);
-              setHubTab('career');
-            }}
-          />
-        )}
+        <Suspense fallback={null}>
+          {selectedModal && (
+            <CosmeticModal
+              item={selectedModal.item}
+              shopEntry={selectedModal.shopEntry}
+              palette={palettes[selectedModal.item.id]}
+              lang={lang}
+              isOwned={ownedSet.has(selectedModal.item.id)}
+              isWishlisted={wishlistSet.has(selectedModal.item.id)}
+              epicAccount={userState.epicAccount}
+              unlockedTags={epicDashboard?.unlockedVariants[selectedModal.item.id]}
+              onClose={() => setSelectedModal(null)}
+              onToggleOwned={() => handleToggleOwned(selectedModal.item.id)}
+              onToggleWishlist={() => handleToggleWishlist(selectedModal.item.id)}
+              onPurchaseWithVbucks={handlePurchaseShopItem}
+              onTryInCombo={() => {
+                const item = selectedModal.item;
+                playUiSound('equip', userState.settings.soundFx);
+                setComboInitialEquipItem(item);
+                setSelectedModal(null);
+                setHubTab('combo');
+              }}
+            />
+          )}
 
-        {showSettings && (
-          <SettingsModal
-            userState={userState}
-            platformInfo={platformInfo}
-            cachedPalettesCount={Object.keys(palettes).length}
-            onClose={() => setShowSettings(false)}
-            onUpdateSettings={handleUpdateSettings}
-            onToggleAutostart={(v) => void handleToggleAutostart(v)}
-            onPrecomputePalettes={handlePrecomputePalettes}
-            onImportState={handleImportState}
-            onQuit={() => void quitApp()}
-          />
-        )}
-      </Suspense>
+          {commandPaletteOpen && (
+            <CommandPaletteModal
+              lang={lang}
+              lockerItems={lockerItems}
+              shopItems={shop?.items ?? []}
+              friends={epicDashboard?.friends ?? []}
+              onClose={() => setCommandPaletteOpen(false)}
+              onNavigateTab={(tab) => setHubTab(tab)}
+              onRefreshAll={handleRefresh}
+              onSelectCosmetic={(item, shopEntry) => handleSelectItem(item, shopEntry)}
+              onDuelFriend={(fr) => {
+                setPendingDuelFriend(fr);
+                setHubTab('career');
+              }}
+            />
+          )}
+
+          {showSettings && (
+            <SettingsModal
+              userState={userState}
+              platformInfo={platformInfo}
+              cachedPalettesCount={Object.keys(palettes).length}
+              onClose={() => setShowSettings(false)}
+              onUpdateSettings={handleUpdateSettings}
+              onToggleAutostart={(v) => void handleToggleAutostart(v)}
+              onPrecomputePalettes={handlePrecomputePalettes}
+              onImportState={handleImportState}
+              onApplyCloudPull={handleApplyCloudPull}
+              onQuit={() => void quitApp()}
+            />
+          )}
+        </Suspense>
       </div>
     </LazyMotion>
   );

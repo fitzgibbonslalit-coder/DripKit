@@ -1,4 +1,4 @@
-use crate::fortnite_api::build_http_client;
+use crate::fortnite_api::send_fortnite_api_get;
 use crate::models::{BrNewsEntry, CarCosmeticItem, IslandNewsPayload, JamTrackItem, MapPoiItem};
 use crate::storage;
 use chrono::Utc;
@@ -42,44 +42,60 @@ pub async fn fetch_jam_tracks(
     let lang = sanitize_lang(language);
     let cache_path = storage::cache_dir()?.join(format!("tracks_{lang}.json"));
     let owned_lower: HashSet<String> = owned_ids.iter().map(|s| s.to_lowercase()).collect();
+    let now = Utc::now().timestamp();
 
-    let mut tracks: Vec<JamTrackItem> = if let Ok(Some((ts, cached))) =
-        storage::read_json::<(i64, Vec<JamTrackItem>)>(&cache_path)
-    {
-        if Utc::now().timestamp() - ts < EXTRA_TTL_SECS {
-            cached
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
+    let stale_cached = storage::read_json::<(i64, Vec<JamTrackItem>)>(&cache_path)
+        .ok()
+        .flatten();
 
-    if tracks.is_empty() {
-        let client = build_http_client()?;
-        let url = format!("https://fortnite-api.com/v2/cosmetics/tracks?language={lang}");
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        if resp.status().is_success() {
-            if let Ok(env) = resp.json::<Envelope<Vec<RawTrack>>>().await {
-                for rt in env.data.unwrap_or_default() {
-                    let id = rt.id.or(rt.dev_name).unwrap_or_default();
-                    if id.is_empty() {
-                        continue;
+    let mut tracks: Vec<JamTrackItem> = match stale_cached {
+        Some((ts, ref cached)) if !cached.is_empty() && now - ts < EXTRA_TTL_SECS => cached.clone(),
+        _ => {
+            let url = format!("https://fortnite-api.com/v2/cosmetics/tracks?language={lang}");
+            match send_fortnite_api_get(&url).await {
+                Ok(resp) => match resp.json::<Envelope<Vec<RawTrack>>>().await {
+                    Ok(env) => {
+                        let mut parsed = Vec::new();
+                        for rt in env.data.unwrap_or_default() {
+                            let id = rt.id.or(rt.dev_name).unwrap_or_default();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            parsed.push(JamTrackItem {
+                                id,
+                                title: rt.title.unwrap_or_else(|| "Unknown Track".into()),
+                                artist: rt.artist.unwrap_or_else(|| "Fortnite Festival".into()),
+                                release_year: rt.release_year,
+                                duration_sec: rt.duration.unwrap_or(0),
+                                album_art: rt.album_art,
+                                is_owned: false,
+                            });
+                        }
+                        if !parsed.is_empty() {
+                            let _ = storage::write_json_atomic(&cache_path, &(now, &parsed));
+                        } else if let Some((_, stale)) = stale_cached {
+                            parsed = stale;
+                        }
+                        parsed
                     }
-                    tracks.push(JamTrackItem {
-                        id,
-                        title: rt.title.unwrap_or_else(|| "Unknown Track".into()),
-                        artist: rt.artist.unwrap_or_else(|| "Fortnite Festival".into()),
-                        release_year: rt.release_year,
-                        duration_sec: rt.duration.unwrap_or(0),
-                        album_art: rt.album_art,
-                        is_owned: false,
-                    });
+                    Err(e) => {
+                        if let Some((_, stale)) = stale_cached {
+                            stale
+                        } else {
+                            return Err(format!("Failed to parse Jam Tracks JSON: {e}"));
+                        }
+                    }
+                },
+                Err(err) => {
+                    if let Some((_, stale)) = stale_cached {
+                        stale
+                    } else {
+                        return Err(err);
+                    }
                 }
             }
         }
-        let _ = storage::write_json_atomic(&cache_path, &(Utc::now().timestamp(), &tracks));
-    }
+    };
 
     for tr in &mut tracks {
         tr.is_owned = owned_lower.contains(&tr.id.to_lowercase());
@@ -120,57 +136,73 @@ pub async fn fetch_car_cosmetics(
     let lang = sanitize_lang(language);
     let cache_path = storage::cache_dir()?.join(format!("cars_{lang}.json"));
     let owned_lower: HashSet<String> = owned_ids.iter().map(|s| s.to_lowercase()).collect();
+    let now = Utc::now().timestamp();
 
-    let mut cars: Vec<CarCosmeticItem> = if let Ok(Some((ts, cached))) =
-        storage::read_json::<(i64, Vec<CarCosmeticItem>)>(&cache_path)
-    {
-        if Utc::now().timestamp() - ts < EXTRA_TTL_SECS {
-            cached
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
+    let stale_cached = storage::read_json::<(i64, Vec<CarCosmeticItem>)>(&cache_path)
+        .ok()
+        .flatten();
 
-    if cars.is_empty() {
-        let client = build_http_client()?;
-        let url = format!("https://fortnite-api.com/v2/cosmetics/cars?language={lang}");
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        if resp.status().is_success() {
-            if let Ok(env) = resp.json::<Envelope<Vec<RawCar>>>().await {
-                for rc in env.data.unwrap_or_default() {
-                    let id = rc.id.or(rc.vehicle_id).unwrap_or_default();
-                    if id.is_empty() {
-                        continue;
+    let mut cars: Vec<CarCosmeticItem> = match stale_cached {
+        Some((ts, ref cached)) if !cached.is_empty() && now - ts < EXTRA_TTL_SECS => cached.clone(),
+        _ => {
+            let url = format!("https://fortnite-api.com/v2/cosmetics/cars?language={lang}");
+            match send_fortnite_api_get(&url).await {
+                Ok(resp) => match resp.json::<Envelope<Vec<RawCar>>>().await {
+                    Ok(env) => {
+                        let mut parsed = Vec::new();
+                        for rc in env.data.unwrap_or_default() {
+                            let id = rc.id.or(rc.vehicle_id).unwrap_or_default();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            let name = rc.name.unwrap_or_default();
+                            if name.is_empty() || name == "null" {
+                                continue;
+                            }
+                            let vtype = rc
+                                .car_type
+                                .and_then(|t| t.display_value.or(t.value))
+                                .unwrap_or_else(|| "Vehicle".into());
+                            let rdisp = rc
+                                .rarity
+                                .and_then(|r| r.display_value.or(r.value))
+                                .unwrap_or_else(|| "Rare".into());
+                            let icon = rc.images.and_then(|i| i.small.or(i.large));
+
+                            parsed.push(CarCosmeticItem {
+                                id,
+                                name,
+                                vehicle_type: vtype,
+                                rarity_display: rdisp,
+                                icon,
+                                is_owned: false,
+                            });
+                        }
+                        if !parsed.is_empty() {
+                            let _ = storage::write_json_atomic(&cache_path, &(now, &parsed));
+                        } else if let Some((_, stale)) = stale_cached {
+                            parsed = stale;
+                        }
+                        parsed
                     }
-                    let name = rc.name.unwrap_or_default();
-                    if name.is_empty() || name == "null" {
-                        continue;
+                    Err(e) => {
+                        if let Some((_, stale)) = stale_cached {
+                            stale
+                        } else {
+                            return Err(format!("Failed to parse Car Cosmetics JSON: {e}"));
+                        }
                     }
-                    let vtype = rc
-                        .car_type
-                        .and_then(|t| t.display_value.or(t.value))
-                        .unwrap_or_else(|| "Vehicle".into());
-                    let rdisp = rc
-                        .rarity
-                        .and_then(|r| r.display_value.or(r.value))
-                        .unwrap_or_else(|| "Rare".into());
-                    let icon = rc.images.and_then(|i| i.small.or(i.large));
-
-                    cars.push(CarCosmeticItem {
-                        id,
-                        name,
-                        vehicle_type: vtype,
-                        rarity_display: rdisp,
-                        icon,
-                        is_owned: false,
-                    });
+                },
+                Err(err) => {
+                    if let Some((_, stale)) = stale_cached {
+                        stale
+                    } else {
+                        return Err(err);
+                    }
                 }
             }
         }
-        let _ = storage::write_json_atomic(&cache_path, &(Utc::now().timestamp(), &cars));
-    }
+    };
 
     for car in &mut cars {
         car.is_owned = owned_lower.contains(&car.id.to_lowercase());
@@ -227,52 +259,71 @@ pub async fn fetch_island_and_news(
     let cache_path = storage::cache_dir()?.join(format!("island_news_{lang}.json"));
     let now = Utc::now().timestamp();
 
+    let stale_cached = storage::read_json::<IslandNewsPayload>(&cache_path)
+        .ok()
+        .flatten();
+
     if !force {
-        if let Ok(Some(cached)) = storage::read_json::<IslandNewsPayload>(&cache_path) {
-            if now - cached.fetched_at < NEWS_TTL_SECS {
-                return Ok(cached);
+        if let Some(ref cached) = stale_cached {
+            let has_data = cached.map_image_pois.is_some()
+                || cached.map_image_blank.is_some()
+                || !cached.pois.is_empty()
+                || !cached.news.is_empty();
+            if has_data && now - cached.fetched_at < NEWS_TTL_SECS {
+                return Ok(cached.clone());
             }
         }
     }
 
-    let client = build_http_client()?;
     let map_url = format!("https://fortnite-api.com/v1/map?language={lang}");
     let news_url = format!("https://fortnite-api.com/v2/news/br?language={lang}");
 
-    let (map_res, news_res) =
-        futures::future::join(client.get(&map_url).send(), client.get(&news_url).send()).await;
+    let (map_res, news_res) = futures::future::join(
+        send_fortnite_api_get(&map_url),
+        send_fortnite_api_get(&news_url),
+    )
+    .await;
+
+    if map_res.is_err() && news_res.is_err() {
+        if let Some(stale) = stale_cached {
+            return Ok(stale);
+        }
+        return Err(map_res.err().unwrap_or_else(|| "Failed to load island map and news".to_string()));
+    }
 
     let mut map_image_pois = None;
     let mut map_image_blank = None;
     let mut pois = Vec::new();
 
     if let Ok(resp) = map_res {
-        if resp.status().is_success() {
-            if let Ok(env) = resp.json::<Envelope<RawMapData>>().await {
-                if let Some(d) = env.data {
-                    if let Some(imgs) = d.images {
-                        map_image_pois = imgs.pois;
-                        map_image_blank = imgs.blank;
+        if let Ok(env) = resp.json::<Envelope<RawMapData>>().await {
+            if let Some(d) = env.data {
+                if let Some(imgs) = d.images {
+                    map_image_pois = imgs.pois;
+                    map_image_blank = imgs.blank;
+                }
+                for p in d.pois.unwrap_or_default() {
+                    let name = p.name.unwrap_or_default().trim().to_string();
+                    if name.is_empty() || name.starts_with("Athena.") {
+                        continue;
                     }
-                    for p in d.pois.unwrap_or_default() {
-                        let name = p.name.unwrap_or_default().trim().to_string();
-                        if name.is_empty() || name.starts_with("Athena.") {
-                            continue;
-                        }
-                        let (x, y) = p
-                            .location
-                            .map(|l| (l.x.unwrap_or(0.0), l.y.unwrap_or(0.0)))
-                            .unwrap_or((0.0, 0.0));
-                        pois.push(MapPoiItem {
-                            id: p.id.unwrap_or_else(|| name.clone()),
-                            name,
-                            x,
-                            y,
-                        });
-                    }
+                    let (x, y) = p
+                        .location
+                        .map(|l| (l.x.unwrap_or(0.0), l.y.unwrap_or(0.0)))
+                        .unwrap_or((0.0, 0.0));
+                    pois.push(MapPoiItem {
+                        id: p.id.unwrap_or_else(|| name.clone()),
+                        name,
+                        x,
+                        y,
+                    });
                 }
             }
         }
+    } else if let Some(ref stale) = stale_cached {
+        map_image_pois = stale.map_image_pois.clone();
+        map_image_blank = stale.map_image_blank.clone();
+        pois = stale.pois.clone();
     }
 
     pois.sort_by(|a, b| a.name.cmp(&b.name));
@@ -280,25 +331,25 @@ pub async fn fetch_island_and_news(
 
     let mut news = Vec::new();
     if let Ok(resp) = news_res {
-        if resp.status().is_success() {
-            if let Ok(env) = resp.json::<Envelope<RawNewsData>>().await {
-                if let Some(d) = env.data {
-                    for m in d.motds.unwrap_or_default() {
-                        let title = m.title.unwrap_or_default();
-                        if title.is_empty() {
-                            continue;
-                        }
-                        news.push(BrNewsEntry {
-                            id: m.id.unwrap_or_else(|| title.clone()),
-                            title,
-                            tab_title: m.tab_title,
-                            body: m.body.unwrap_or_default(),
-                            image: m.image,
-                        });
+        if let Ok(env) = resp.json::<Envelope<RawNewsData>>().await {
+            if let Some(d) = env.data {
+                for m in d.motds.unwrap_or_default() {
+                    let title = m.title.unwrap_or_default();
+                    if title.is_empty() {
+                        continue;
                     }
+                    news.push(BrNewsEntry {
+                        id: m.id.unwrap_or_else(|| title.clone()),
+                        title,
+                        tab_title: m.tab_title,
+                        body: m.body.unwrap_or_default(),
+                        image: m.image,
+                    });
                 }
             }
         }
+    } else if let Some(ref stale) = stale_cached {
+        news = stale.news.clone();
     }
 
     let payload = IslandNewsPayload {
@@ -309,6 +360,12 @@ pub async fn fetch_island_and_news(
         news,
     };
 
-    let _ = storage::write_json_atomic(&cache_path, &payload);
+    if payload.map_image_pois.is_some()
+        || payload.map_image_blank.is_some()
+        || !payload.pois.is_empty()
+        || !payload.news.is_empty()
+    {
+        let _ = storage::write_json_atomic(&cache_path, &payload);
+    }
     Ok(payload)
 }

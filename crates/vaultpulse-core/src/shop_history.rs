@@ -9,11 +9,19 @@ const MAX_DAILY_HIGHLIGHTS: usize = 18;
 
 pub fn normalize_shop_day(raw_date: &str) -> String {
     let trimmed = raw_date.trim();
-    if trimmed.len() >= 10 && trimmed.as_bytes().get(4) == Some(&b'-') {
-        trimmed[..10].to_string()
-    } else {
-        Utc::now().format("%Y-%m-%d").to_string()
+    if let Some(prefix) = trimmed.get(..10) {
+        let bytes = prefix.as_bytes();
+        let valid_iso_date = bytes.len() == 10
+            && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+            && bytes[4] == b'-'
+            && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+            && bytes[7] == b'-'
+            && bytes[8..10].iter().all(|b| b.is_ascii_digit());
+        if valid_iso_date {
+            return prefix.to_string();
+        }
     }
+    Utc::now().format("%Y-%m-%d").to_string()
 }
 
 pub fn build_snapshot_from_shop(shop: &ShopResponse) -> ShopHistoryDay {
@@ -131,7 +139,6 @@ pub fn load_shop_history() -> Result<Vec<ShopHistoryDay>, String> {
         return Ok(existing);
     }
 
-    // Seed from existing cached shop_{ru,en}.json on first open so history is never blank
     if let Ok(cdir) = storage::cache_dir() {
         for candidate in ["shop_ru.json", "shop_en.json"] {
             let p: &Path = &cdir.join(candidate);
@@ -223,5 +230,12 @@ mod tests {
         assert_eq!(list[0].vaulted_150_count, 1);
         assert_eq!(list[0].highlights[0].id, "cid_3");
         assert_eq!(list[1].date, "2026-11-26");
+    }
+
+    #[test]
+    fn normalize_shop_day_handles_non_ascii_without_panic() {
+        let fallback = normalize_shop_day("2026-фываолдж");
+        assert_eq!(fallback.len(), 10);
+        assert_eq!(normalize_shop_day("2026-12-03T00:00:00Z"), "2026-12-03");
     }
 }

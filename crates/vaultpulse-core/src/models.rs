@@ -128,6 +128,8 @@ pub struct SavedCombo {
     pub shoe_id: Option<String>,
     #[serde(default)]
     pub contrail_id: Option<String>,
+    #[serde(default)]
+    pub variants: Option<HashMap<String, String>>,
     pub harmony_score: u8,
     pub created_at: i64,
 }

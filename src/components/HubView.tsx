@@ -11,10 +11,12 @@ import {
 } from 'react';
 import { m } from 'motion/react';
 import {
+  AlertCircle,
   Car,
   Crown,
   Flame,
   Heart,
+  HeartHandshake,
   History,
   Layers,
   Loader2,
@@ -57,10 +59,12 @@ import { ComboStudioTab } from './ComboStudioTab';
 import { VbuckIcon } from './VbuckIcon';
 import { VirtualCosmeticGrid, type GridCardEntry } from './VirtualCosmeticGrid';
 import { t } from '../i18n/translations';
+import { DONATION_ALERTS_URL } from '../utils/supabaseClient';
 import {
   fetchCarCosmetics,
   fetchIslandAndNews,
   fetchJamTracks,
+  openExternalUrl,
   queryCatalogPage,
   startWindowDragging,
 } from '../utils/tauriBridge';
@@ -114,6 +118,7 @@ interface HubViewProps {
   loadingDashboard: boolean;
   syncingEpic: boolean;
   shop: ShopResponse | null;
+  shopError?: string | null;
   newCosmetics: NewCosmeticsResponse | null;
   lockerItems: CosmeticItem[];
   ownedIds: string[];
@@ -190,6 +195,7 @@ export const HubView = memo(function HubView({
   loadingDashboard,
   syncingEpic,
   shop,
+  shopError,
   newCosmetics,
   lockerItems,
   ownedIds,
@@ -261,12 +267,15 @@ export const HubView = memo(function HubView({
   const [jamTracks, setJamTracks] = useState<JamTrackItem[] | null>(null);
   const [cars, setCars] = useState<CarCosmeticItem[] | null>(null);
   const [loadingExtra, setLoadingExtra] = useState(false);
+  const [extraError, setExtraError] = useState<string | null>(null);
   const [islandPayload, setIslandPayload] = useState<IslandNewsPayload | null>(null);
   const [loadingIsland, setLoadingIsland] = useState(false);
+  const [islandError, setIslandError] = useState<string | null>(null);
 
   const [lockerPageMeta, setLockerPageMeta] = useState<CatalogPageResponse | null>(null);
   const [lockerPages, setLockerPages] = useState<Record<number, CosmeticItem[]>>({});
   const [loadingLockerPage, setLoadingLockerPage] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const inflightPagesRef = useRef<Set<string>>(new Set());
   const queryEpochRef = useRef(0);
 
@@ -296,41 +305,51 @@ export const HubView = memo(function HubView({
     setOnlyWishlist(false);
   }, []);
 
-  // Load Jam Tracks / Cars lazily when selected inside Collection
+  const loadExtraMode = useCallback(
+    (domain: 'tracks' | 'cars') => {
+      setLoadingExtra(true);
+      setExtraError(null);
+      if (domain === 'tracks') {
+        fetchJamTracks(lang, ownedIds)
+          .then(setJamTracks)
+          .catch((err) => setExtraError(err instanceof Error ? err.message : String(err)))
+          .finally(() => setLoadingExtra(false));
+      } else {
+        fetchCarCosmetics(lang, ownedIds)
+          .then(setCars)
+          .catch((err) => setExtraError(err instanceof Error ? err.message : String(err)))
+          .finally(() => setLoadingExtra(false));
+      }
+    },
+    [lang, ownedIds]
+  );
+
   useEffect(() => {
     if (activeTab !== 'locker') return;
-    if (collectionDomain === 'tracks' && !jamTracks) {
-      setLoadingExtra(true);
-      fetchJamTracks(lang, ownedIds)
-        .then(setJamTracks)
-        .catch(() => {})
-        .finally(() => setLoadingExtra(false));
-    } else if (collectionDomain === 'cars' && !cars) {
-      setLoadingExtra(true);
-      fetchCarCosmetics(lang, ownedIds)
-        .then(setCars)
-        .catch(() => {})
-        .finally(() => setLoadingExtra(false));
+    if (collectionDomain === 'tracks' && !jamTracks && !loadingExtra) {
+      loadExtraMode('tracks');
+    } else if (collectionDomain === 'cars' && !cars && !loadingExtra) {
+      loadExtraMode('cars');
     }
-  }, [activeTab, collectionDomain, jamTracks, cars, lang, ownedIds]);
+  }, [activeTab, collectionDomain, jamTracks, cars, loadingExtra, loadExtraMode]);
 
-  // Load Island Map & News lazily when Island tab opens
   const loadIsland = useCallback(
     (force = false) => {
       setLoadingIsland(true);
+      setIslandError(null);
       fetchIslandAndNews(lang, force)
         .then(setIslandPayload)
-        .catch(() => {})
+        .catch((err) => setIslandError(err instanceof Error ? err.message : String(err)))
         .finally(() => setLoadingIsland(false));
     },
     [lang]
   );
 
   useEffect(() => {
-    if (activeTab === 'island' && !islandPayload) {
+    if (activeTab === 'island' && !islandPayload && !loadingIsland) {
       loadIsland(false);
     }
-  }, [activeTab, islandPayload, loadIsland]);
+  }, [activeTab, islandPayload, loadingIsland, loadIsland]);
 
   const matchLookup = useMemo(() => {
     const map = new Map<string, ShopLockerMatch>();
@@ -370,7 +389,13 @@ export const HubView = memo(function HubView({
     const coveragePct =
       totalNeeded > 0 ? Math.max(0, Math.min(100, Math.round((wallet / totalNeeded) * 100))) : 100;
     return { totalNeeded, wallet, deficit, coveragePct, inShopHits };
-  }, [wishlistIds, shopById, lockerItemById, epicDashboard?.vbucksTotal, epicAccount?.vbucksBalance]);
+  }, [
+    wishlistIds,
+    shopById,
+    lockerItemById,
+    epicDashboard?.vbucksTotal,
+    epicAccount?.vbucksBalance,
+  ]);
 
   const shopSections = useMemo(() => {
     const counts = new Map<string, number>();
@@ -394,11 +419,12 @@ export const HubView = memo(function HubView({
 
   const lockerQuerySignature = `${lang}|${effectiveCatalogPool.pool}|${effectiveCatalogPool.ids.length}|${deferredQuery.trim()}|${typeFilter}|${rarityFilter}|${chapterFilter}|${onlyWithStyles}|${onlyExclusive}|${onlyVaulted300}|${lockerSort}|${ownedIds.length}|${wishlistIds.length}`;
 
-  useEffect(() => {
+  const runCatalogFirstPageQuery = useCallback(() => {
     if (activeTab !== 'locker' || collectionDomain !== 'br') return;
     const epoch = ++queryEpochRef.current;
     inflightPagesRef.current.clear();
     setLoadingLockerPage(true);
+    setCatalogError(null);
 
     queryCatalogPage(
       {
@@ -424,14 +450,17 @@ export const HubView = memo(function HubView({
         setLockerPageMeta(res);
         setLockerPages({ 0: res.items });
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (queryEpochRef.current === epoch) {
+          setCatalogError(err instanceof Error ? err.message : String(err));
+        }
+      })
       .finally(() => {
         if (queryEpochRef.current === epoch) setLoadingLockerPage(false);
       });
   }, [
     activeTab,
     collectionDomain,
-    lockerQuerySignature,
     lang,
     effectiveCatalogPool,
     deferredQuery,
@@ -445,6 +474,10 @@ export const HubView = memo(function HubView({
     ownedIds,
     wishlistIds,
   ]);
+
+  useEffect(() => {
+    runCatalogFirstPageQuery();
+  }, [lockerQuerySignature, runCatalogFirstPageQuery]);
 
   const ensureLockerRange = useCallback(
     (startIndex: number, endIndex: number) => {
@@ -578,7 +611,9 @@ export const HubView = memo(function HubView({
     const out = items.filter((entry) => {
       if (onlyWishlist && !wishlistSet.has(entry.item.id)) return false;
       if (shopSectionFilter === '__matches__' && !matchLookup.has(entry.item.id)) return false;
-      if (shopSectionFilter === '__vault150__' && entry.item.rarityStats.returnGapDays < 150) return false;
+      if (shopSectionFilter === '__vault150__' && entry.item.rarityStats.returnGapDays < 150) {
+        return false;
+      }
       if (
         shopSectionFilter !== 'all' &&
         shopSectionFilter !== '__matches__' &&
@@ -635,7 +670,10 @@ export const HubView = memo(function HubView({
       .map((item) => ({ item, shopEntry: shopById.get(item.id) }));
   }, [newCosmetics, deferredQuery, matchesCommonFilters, shopById]);
 
-  const getShopEntryAt = useCallback((idx: number) => filteredShopEntries[idx], [filteredShopEntries]);
+  const getShopEntryAt = useCallback(
+    (idx: number) => filteredShopEntries[idx],
+    [filteredShopEntries]
+  );
   const getNewEntryAt = useCallback((idx: number) => filteredNewEntries[idx], [filteredNewEntries]);
   const getLockerEntryAt = useCallback(
     (idx: number): GridCardEntry | undefined => {
@@ -684,7 +722,7 @@ export const HubView = memo(function HubView({
 
   return (
     <div className="h-full w-full flex flex-col stitch-backdrop border border-[#283040] overflow-hidden">
-      {/* FORTNITE × STITCH LOBBY TOP BAR */}
+      {/* DRIPKIT LOBBY TOP BAR */}
       <header
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) return;
@@ -694,12 +732,12 @@ export const HubView = memo(function HubView({
       >
         <div className="flex items-center gap-3 h-full min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-[#FF7B1C] flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-[#FF7B1C] flex items-center justify-center shadow-[0_0_12px_rgba(255,123,28,0.35)]">
               <Sparkles className="w-4 h-4 text-[#0B0D11]" />
             </div>
             <div>
               <div className="font-display text-xs font-bold tracking-widest text-white leading-none">
-                VAULTPULSE
+                DRIPKIT
               </div>
               <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1">
                 <span>{ru ? 'ШОП:' : 'SHOP:'}</span>
@@ -714,8 +752,16 @@ export const HubView = memo(function HubView({
               [
                 ['combo', ru ? 'ШКАФЧИК' : 'LOCKER', null],
                 ['shop', ru ? 'МАГАЗИН' : 'SHOP', shop?.items.length ?? null],
-                ['career', ru ? 'ПРОФИЛЬ' : 'CAREER', epicDashboard?.seasonLevel ? `LVL ${epicDashboard.seasonLevel}` : null],
-                ['wallet', ru ? 'КОШЕЛЁК' : 'WALLET', epicDashboard ? `${epicDashboard.refundCredits}/3` : null],
+                [
+                  'career',
+                  ru ? 'ПРОФИЛЬ' : 'CAREER',
+                  epicDashboard?.seasonLevel ? `LVL ${epicDashboard.seasonLevel}` : null,
+                ],
+                [
+                  'wallet',
+                  ru ? 'КОШЕЛЁК' : 'WALLET',
+                  epicDashboard ? `${epicDashboard.refundCredits}/3` : null,
+                ],
                 ['locker', ru ? 'КАТАЛОГ' : 'CATALOG', ownedSet.size > 0 ? String(ownedSet.size) : null],
                 ['island', ru ? 'КАРТА' : 'MAP', null],
               ] as const
@@ -758,7 +804,7 @@ export const HubView = memo(function HubView({
           </nav>
         </div>
 
-        {/* Right Wallet + Account + Window Controls */}
+        {/* Right Wallet + Account + Support + Window Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -771,6 +817,20 @@ export const HubView = memo(function HubView({
           >
             <Search className="w-3.5 h-3.5 text-[#00E5FF]" />
             <kbd className="hidden xl:inline font-mono text-[10px] text-slate-400">Ctrl+K</kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void openExternalUrl(DONATION_ALERTS_URL)}
+            title={
+              ru
+                ? 'Поддержать разработку DripKit на DonationAlerts'
+                : 'Support DripKit on DonationAlerts'
+            }
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#1A1410] border border-[#FF7B1C]/45 hover:border-[#FF7B1C] text-[#FF9E58] hover:text-white font-display text-[10px] font-bold uppercase transition cursor-pointer"
+          >
+            <HeartHandshake className="w-3.5 h-3.5 text-[#FF7B1C]" />
+            <span className="hidden 2xl:inline">{ru ? 'ПОДДЕРЖАТЬ' : 'SUPPORT'}</span>
           </button>
 
           {epicAccount ? (
@@ -857,7 +917,11 @@ export const HubView = memo(function HubView({
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#161B24] cursor-pointer"
             title="Sound FX"
           >
-            {soundEnabled ? <Volume2 className="w-4 h-4 text-[#00E5FF]" /> : <VolumeX className="w-4 h-4" />}
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#00E5FF]" />
+            ) : (
+              <VolumeX className="w-4 h-4" />
+            )}
           </button>
           <button
             type="button"
@@ -899,8 +963,8 @@ export const HubView = memo(function HubView({
                   ? 'Закрыть в системный трей'
                   : 'Close to system tray'
                 : ru
-                  ? 'Выйти из VaultPulse'
-                  : 'Quit VaultPulse'
+                  ? 'Выйти из DripKit'
+                  : 'Quit DripKit'
             }
             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
           >
@@ -911,7 +975,7 @@ export const HubView = memo(function HubView({
 
       {/* MAIN CONTENT */}
       <main className="flex-1 min-h-0 flex flex-col p-3.5 overflow-hidden">
-        {/* Collection Domain Switcher (BR Cosmetics vs Festival Jam Tracks vs Rocket Racing Cars) */}
+        {/* Collection Domain Switcher */}
         {activeTab === 'locker' && (
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 shrink-0">
             <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#10131A] border border-[#283040]">
@@ -938,33 +1002,41 @@ export const HubView = memo(function HubView({
               ))}
             </div>
 
-            {/* Pool Filter Pills including In-Game Favorites & Archived! */}
             <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#10131A] border border-[#283040]">
               {(
                 [
                   ['owned', ru ? `МОИ (${ownedSet.size})` : `OWNED (${ownedSet.size})`],
-                  ...(epicDashboard && epicDashboard.favoriteIds.length > 0 && collectionDomain === 'br'
+                  ...(epicDashboard &&
+                  epicDashboard.favoriteIds.length > 0 &&
+                  collectionDomain === 'br'
                     ? [
                         [
                           'favorites',
                           ru
-                            ? `❤️ ИЗБРАННОЕ (${epicDashboard.favoriteIds.length})`
-                            : `❤️ FAVORITES (${epicDashboard.favoriteIds.length})`,
+                            ? `ИЗБРАННОЕ (${epicDashboard.favoriteIds.length})`
+                            : `FAVORITES (${epicDashboard.favoriteIds.length})`,
                         ] as const,
                       ]
                     : []),
-                  ...(epicDashboard && epicDashboard.archivedIds.length > 0 && collectionDomain === 'br'
+                  ...(epicDashboard &&
+                  epicDashboard.archivedIds.length > 0 &&
+                  collectionDomain === 'br'
                     ? [
                         [
                           'archived',
                           ru
-                            ? `📦 АРХИВ (${epicDashboard.archivedIds.length})`
-                            : `📦 ARCHIVED (${epicDashboard.archivedIds.length})`,
+                            ? `АРХИВ (${epicDashboard.archivedIds.length})`
+                            : `ARCHIVED (${epicDashboard.archivedIds.length})`,
                         ] as const,
                       ]
                     : []),
                   ...(collectionDomain === 'br'
-                    ? [['wishlist', ru ? `ВИШЛИСТ (${wishlistSet.size})` : `WISHLIST (${wishlistSet.size})`] as const]
+                    ? [
+                        [
+                          'wishlist',
+                          ru ? `ВИШЛИСТ (${wishlistSet.size})` : `WISHLIST (${wishlistSet.size})`,
+                        ] as const,
+                      ]
                     : []),
                   ['all', ru ? 'ВСЕ В ИГРЕ' : 'ALL IN GAME'],
                 ] as const
@@ -986,7 +1058,7 @@ export const HubView = memo(function HubView({
           </div>
         )}
 
-        {/* Island Tab Switcher: Map & News vs New Patch Cosmetics */}
+        {/* Island Tab Switcher */}
         {activeTab === 'island' && (
           <div className="flex items-center justify-between gap-2 pb-2.5 shrink-0">
             <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#10131A] border border-[#283040]">
@@ -999,7 +1071,7 @@ export const HubView = memo(function HubView({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                🗺️ {ru ? 'КАРТА И НОВОСТИ ЛОББИ' : 'ISLAND MAP & NEWS'}
+                {ru ? 'КАРТА И НОВОСТИ ЛОББИ' : 'ISLAND MAP & NEWS'}
               </button>
               <button
                 type="button"
@@ -1010,7 +1082,7 @@ export const HubView = memo(function HubView({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                ✨ {ru ? 'НОВИНКИ ТЕКУЩЕГО ПАТЧА' : 'NEW IN PATCH'} ({newCosmetics?.items.length ?? 0})
+                {ru ? 'НОВИНКИ ТЕКУЩЕГО ПАТЧА' : 'NEW IN PATCH'} ({newCosmetics?.items.length ?? 0})
               </button>
             </div>
             {newCosmetics?.build && (
@@ -1040,7 +1112,9 @@ export const HubView = memo(function HubView({
                   <button
                     type="button"
                     onClick={() =>
-                      setShopSectionFilter(shopSectionFilter === '__matches__' ? 'all' : '__matches__')
+                      setShopSectionFilter(
+                        shopSectionFilter === '__matches__' ? 'all' : '__matches__'
+                      )
                     }
                     className={`px-3 py-1 rounded-lg font-display text-[11px] font-bold uppercase border shrink-0 cursor-pointer ${
                       shopSectionFilter === '__matches__'
@@ -1048,14 +1122,16 @@ export const HubView = memo(function HubView({
                         : 'bg-[#092418] border-[#00E676]/50 text-[#5CFFAC]'
                     }`}
                   >
-                    🎯 {ru ? 'ПОД МОИ СКИНЫ' : 'FOR MY LOCKER'} ({shopMatches.length})
+                    {ru ? 'ПОД МОИ СКИНЫ' : 'FOR MY LOCKER'} ({shopMatches.length})
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() =>
-                    setShopSectionFilter(shopSectionFilter === '__vault150__' ? 'all' : '__vault150__')
+                    setShopSectionFilter(
+                      shopSectionFilter === '__vault150__' ? 'all' : '__vault150__'
+                    )
                   }
                   className={`px-3 py-1 rounded-lg font-display text-[11px] font-bold uppercase border shrink-0 cursor-pointer ${
                     shopSectionFilter === '__vault150__'
@@ -1063,7 +1139,7 @@ export const HubView = memo(function HubView({
                       : 'bg-[#2A1508] border-[#FF6E00]/50 text-[#FF9E58]'
                   }`}
                 >
-                  🔥 {ru ? 'РЕДКИЕ 150Д+' : 'VAULTED 150D+'}
+                  {ru ? 'РЕДКИЕ 150Д+' : 'VAULTED 150D+'}
                 </button>
 
                 {shopSections.map(([secName, cnt]) => {
@@ -1170,7 +1246,11 @@ export const HubView = memo(function HubView({
                       playUiSound('tab', soundEnabled);
                       setShopHistoryOpen(true);
                     }}
-                    title={ru ? 'Локальный архив прошлых ротаций магазина' : 'Local Shop Rotation History'}
+                    title={
+                      ru
+                        ? 'Архив прошлых ротаций магазина (облако + локально)'
+                        : 'Shop Rotation History Archive'
+                    }
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#10131A] hover:bg-[#161B24] border border-[#00E5FF]/45 font-display text-[11px] font-bold uppercase text-[#00E5FF] cursor-pointer"
                   >
                     <History className="w-3.5 h-3.5" />
@@ -1186,9 +1266,13 @@ export const HubView = memo(function HubView({
                   className="px-2.5 py-1.5 rounded-lg bg-[#10131A] border border-[#283040] text-xs text-slate-200 focus:outline-none focus:border-[#00E5FF]"
                 >
                   <option value="rarity">{ru ? 'По редкости и сериям' : 'By Rarity & Series'}</option>
-                  <option value="vault_days">{ru ? 'Редкие (дни без шопа)' : 'Days Unseen in Shop'}</option>
+                  <option value="vault_days">
+                    {ru ? 'Редкие (дни без шопа)' : 'Days Unseen in Shop'}
+                  </option>
                   <option value="newest">{ru ? 'Сначала новые' : 'Newest Added'}</option>
-                  <option value="oldest_og">{ru ? 'Сначала OG (Глава 1 →)' : 'Oldest (Chapter 1 →)'}</option>
+                  <option value="oldest_og">
+                    {ru ? 'Сначала OG (Глава 1 →)' : 'Oldest (Chapter 1 →)'}
+                  </option>
                   <option value="styles">{ru ? 'Больше стилей' : 'Most Edit Styles'}</option>
                   <option value="name">{ru ? 'По алфавиту (А–Я)' : 'Alphabetical (A–Z)'}</option>
                 </select>
@@ -1232,7 +1316,9 @@ export const HubView = memo(function HubView({
                         style={{ backgroundColor: def.dot }}
                       />
                       <span>{ru ? def.ru : def.en}</span>
-                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">{cnt}</span>
+                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                        {cnt}
+                      </span>
                     </button>
                   );
                 })}
@@ -1248,7 +1334,9 @@ export const HubView = memo(function HubView({
                     <option value="all">{ru ? 'Все главы' : 'All Chapters'}</option>
                     {poolFacets.sortedChapters.map((ch) => (
                       <option key={ch} value={ch}>
-                        {ru ? `Глава ${ch}${ch === '1' ? ' (OG)' : ''}` : `Chapter ${ch}${ch === '1' ? ' (OG)' : ''}`}
+                        {ru
+                          ? `Глава ${ch}${ch === '1' ? ' (OG)' : ''}`
+                          : `Chapter ${ch}${ch === '1' ? ' (OG)' : ''}`}
                       </option>
                     ))}
                   </select>
@@ -1415,6 +1503,41 @@ export const HubView = memo(function HubView({
               <Loader2 className="w-7 h-7 animate-spin text-[#00E5FF]" />
               {t(lang, 'loadingShop')}
             </div>
+          ) : !shop && shopError ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <AlertCircle className="w-8 h-8 text-rose-400" />
+              <div className="max-w-md space-y-1">
+                <div className="font-display text-sm font-bold uppercase text-white">
+                  {ru ? 'Не удалось загрузить магазин Fortnite' : 'Failed to load Fortnite Item Shop'}
+                </div>
+                <div className="text-xs text-slate-400">{shopError}</div>
+              </div>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00E5FF] text-[#0B0D11] font-display text-xs font-bold uppercase cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t(lang, 'errorRetry')}
+              </button>
+            </div>
+          ) : filteredShopEntries.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
+              <span>
+                {ru
+                  ? 'По выбранным фильтрам в магазине ничего не найдено'
+                  : 'No shop items match active filters'}
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="px-3 py-1.5 rounded-lg bg-[#161B24] border border-[#283040] text-slate-200 hover:border-[#00E5FF]/55 cursor-pointer"
+                >
+                  {ru ? 'Сбросить фильтры' : 'Reset filters'}
+                </button>
+              )}
+            </div>
           ) : (
             <VirtualCosmeticGrid
               totalCount={filteredShopEntries.length}
@@ -1484,9 +1607,23 @@ export const HubView = memo(function HubView({
                 <Loader2 className="w-6 h-6 animate-spin text-[#00E5FF]" />
                 {t(lang, 'loadingCatalog')}
               </div>
+            ) : catalogError && !lockerPageMeta ? (
+              <div className="h-52 flex flex-col items-center justify-center gap-2.5 text-center p-4">
+                <AlertCircle className="w-6 h-6 text-rose-400" />
+                <span className="text-xs text-rose-200 max-w-md">{catalogError}</span>
+                <button
+                  type="button"
+                  onClick={runCatalogFirstPageQuery}
+                  className="px-3 py-1.5 rounded-lg bg-[#00E5FF] text-[#0B0D11] font-display text-xs font-bold uppercase cursor-pointer"
+                >
+                  {t(lang, 'errorRetry')}
+                </button>
+              </div>
             ) : (lockerPageMeta?.total ?? 0) === 0 ? (
               <div className="h-44 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-                <span>{ru ? 'По выбранным фильтрам ничего не найдено' : 'No items match active filters'}</span>
+                <span>
+                  {ru ? 'По выбранным фильтрам ничего не найдено' : 'No items match active filters'}
+                </span>
               </div>
             ) : (
               <VirtualCosmeticGrid
@@ -1522,6 +1659,18 @@ export const HubView = memo(function HubView({
             {loadingExtra ? (
               <div className="flex-1 flex items-center justify-center">
                 <Loader2 className="w-7 h-7 animate-spin text-[#00E5FF]" />
+              </div>
+            ) : extraError ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-center p-4">
+                <AlertCircle className="w-6 h-6 text-rose-400" />
+                <span className="text-xs text-rose-200 max-w-md">{extraError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadExtraMode('tracks')}
+                  className="px-3 py-1.5 rounded-lg bg-[#00E5FF] text-[#0B0D11] font-display text-xs font-bold uppercase cursor-pointer"
+                >
+                  {t(lang, 'errorRetry')}
+                </button>
               </div>
             ) : (
               <Suspense
@@ -1559,6 +1708,18 @@ export const HubView = memo(function HubView({
               <div className="flex-1 flex items-center justify-center">
                 <Loader2 className="w-7 h-7 animate-spin text-[#00E5FF]" />
               </div>
+            ) : extraError ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-center p-4">
+                <AlertCircle className="w-6 h-6 text-rose-400" />
+                <span className="text-xs text-rose-200 max-w-md">{extraError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadExtraMode('cars')}
+                  className="px-3 py-1.5 rounded-lg bg-[#00E5FF] text-[#0B0D11] font-display text-xs font-bold uppercase cursor-pointer"
+                >
+                  {t(lang, 'errorRetry')}
+                </button>
+              </div>
             ) : (
               <Suspense
                 fallback={
@@ -1591,6 +1752,7 @@ export const HubView = memo(function HubView({
               lang={lang}
               payload={islandPayload}
               loading={loadingIsland}
+              error={islandError}
               onRefresh={() => loadIsland(true)}
             />
           </Suspense>

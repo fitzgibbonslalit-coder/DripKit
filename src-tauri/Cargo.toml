@@ -1,8 +1,8 @@
 [package]
 name = "vaultpulse"
-version = "0.2.0"
-description = "VaultPulse 3D Dressing Room & Fortnite Companion Studio"
-authors = ["VaultPulse Contributors"]
+version = "0.3.0"
+description = "DripKit — Fortnite Locker, Combo Studio & Companion Desktop App"
+authors = ["DripKit Contributors"]
 license = "MIT"
 edition = "2021"
 
@@ -24,8 +24,7 @@ tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "net", "
 base64 = "0.22"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev.package."*"]
 opt-level = 2
-
