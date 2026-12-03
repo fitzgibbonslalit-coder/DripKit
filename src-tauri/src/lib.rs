@@ -30,6 +30,8 @@ use vaultpulse_core::{
 
 struct AppRuntimeState {
     close_to_tray: AtomicBool,
+    always_on_top: AtomicBool,
+    in_widget_mode: AtomicBool,
     is_quitting: AtomicBool,
     desktop_widget_child: Mutex<Option<Child>>,
     startup_cmd_consumed: AtomicBool,
@@ -107,28 +109,35 @@ fn find_running_desktop_widget_pids() -> Vec<u32> {
 }
 
 #[cfg(target_os = "windows")]
-fn pin_window_to_desktop_bottom_win32(window: &tauri::WebviewWindow, pin_bottom: bool) {
+fn configure_win32_widget_style(
+    window: &tauri::WebviewWindow,
+    widget_mode: bool,
+    always_on_top: bool,
+) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM, HWND_NOTOPMOST,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE,
     };
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             let h = hwnd.0 as isize;
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            if pin_bottom {
-                SetWindowLongPtrW(
+            // Never keep WS_EX_NOACTIVATE so buttons and search inside the overlay remain clickable
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE as isize));
+
+            if widget_mode && always_on_top {
+                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            } else if widget_mode {
+                SetWindowPos(
                     h,
-                    GWL_EXSTYLE,
-                    ex | (WS_EX_TOOLWINDOW as isize) | (WS_EX_NOACTIVATE as isize),
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
-                SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             } else {
-                SetWindowLongPtrW(
-                    h,
-                    GWL_EXSTYLE,
-                    ex & !((WS_EX_TOOLWINDOW as isize) | (WS_EX_NOACTIVATE as isize)),
-                );
                 SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             }
         }
@@ -150,22 +159,37 @@ fn position_widget_corner(window: &tauri::WebviewWindow, width: f64) {
 }
 
 fn apply_window_mode(window: &tauri::WebviewWindow, mode: &str) -> Result<(), String> {
+    let app = window.app_handle();
+    let pinned_pref = app
+        .try_state::<AppRuntimeState>()
+        .map(|rt| rt.always_on_top.load(Ordering::Relaxed))
+        .unwrap_or(true);
+
     match mode {
         "widget" => {
+            if let Some(rt) = app.try_state::<AppRuntimeState>() {
+                rt.in_widget_mode.store(true, Ordering::Relaxed);
+            }
             window
                 .set_min_size(Some(Size::Logical(LogicalSize::new(360.0, 500.0))))
                 .map_err(|e| e.to_string())?;
             window
-                .set_size(Size::Logical(LogicalSize::new(405.0, 630.0)))
+                .set_size(Size::Logical(LogicalSize::new(410.0, 650.0)))
                 .map_err(|e| e.to_string())?;
-            position_widget_corner(window, 405.0);
+            position_widget_corner(window, 410.0);
+            let _ = window.set_always_on_top(pinned_pref);
             #[cfg(target_os = "windows")]
-            pin_window_to_desktop_bottom_win32(window, true);
+            configure_win32_widget_style(window, true, pinned_pref);
             let _ = window.show();
+            let _ = window.set_focus();
         }
         _ => {
+            if let Some(rt) = app.try_state::<AppRuntimeState>() {
+                rt.in_widget_mode.store(false, Ordering::Relaxed);
+            }
+            let _ = window.set_always_on_top(false);
             #[cfg(target_os = "windows")]
-            pin_window_to_desktop_bottom_win32(window, false);
+            configure_win32_widget_style(window, false, false);
             window
                 .set_min_size(Some(Size::Logical(LogicalSize::new(1024.0, 680.0))))
                 .map_err(|e| e.to_string())?;
@@ -842,6 +866,9 @@ async fn load_user_state(
     runtime
         .close_to_tray
         .store(state.settings.close_to_tray, Ordering::Relaxed);
+    runtime
+        .always_on_top
+        .store(state.settings.always_on_top, Ordering::Relaxed);
     Ok(state)
 }
 
@@ -853,13 +880,16 @@ async fn save_user_state(
     runtime
         .close_to_tray
         .store(state.settings.close_to_tray, Ordering::Relaxed);
+    runtime
+        .always_on_top
+        .store(state.settings.always_on_top, Ordering::Relaxed);
     tokio::task::spawn_blocking(move || storage::save_user_state(&state))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
+async fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
@@ -867,11 +897,22 @@ fn set_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_always_on_top(app: AppHandle, pinned: bool) -> Result<(), String> {
+fn set_always_on_top(
+    app: AppHandle,
+    runtime: State<'_, AppRuntimeState>,
+    pinned: bool,
+) -> Result<(), String> {
+    runtime.always_on_top.store(pinned, Ordering::Relaxed);
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
-    window.set_always_on_top(pinned).map_err(|e| e.to_string())
+    let in_widget = runtime.in_widget_mode.load(Ordering::Relaxed);
+    if in_widget {
+        window.set_always_on_top(pinned).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        configure_win32_widget_style(&window, true, pinned);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1087,6 +1128,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AppRuntimeState {
             close_to_tray: AtomicBool::new(true),
+            always_on_top: AtomicBool::new(true),
+            in_widget_mode: AtomicBool::new(false),
             is_quitting: AtomicBool::new(false),
             desktop_widget_child: Mutex::new(None),
             startup_cmd_consumed: AtomicBool::new(false),
@@ -1097,6 +1140,9 @@ pub fn run() {
                 runtime
                     .close_to_tray
                     .store(saved.settings.close_to_tray, Ordering::Relaxed);
+                runtime
+                    .always_on_top
+                    .store(saved.settings.always_on_top, Ordering::Relaxed);
 
                 // On Linux Wayland, automatically launch the 100% Native GTK4 wlr-layer-shell Desktop Wallpaper Widget if not already running from OS boot!
                 if cfg!(target_os = "linux")
@@ -1130,6 +1176,17 @@ pub fn run() {
             }
 
             let is_ru = saved.settings.language.eq_ignore_ascii_case("ru");
+            let open_widget = MenuItem::with_id(
+                app,
+                "open_widget",
+                if is_ru {
+                    "Мини-оверлей (Виджет)"
+                } else {
+                    "Compact Overlay Widget"
+                },
+                true,
+                None::<&str>,
+            )?;
             let open_combo = MenuItem::with_id(
                 app,
                 "open_combo",
@@ -1158,16 +1215,26 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
-            let menu = Menu::with_items(app, &[&open_combo, &open_shop, &refresh_shop, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&open_widget, &open_combo, &open_shop, &refresh_shop, &quit],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("DripKit — Fortnite Locker & Shop")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open_widget" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = apply_window_mode(&win, "widget");
+                            let _ = app.emit("tray:set-mode", "widget");
+                        }
+                    }
                     "open_combo" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = apply_window_mode(&win, "hub");
+                            let _ = app.emit("tray:set-mode", "hub");
                             let _ = app.emit(
                                 "desktop-widget:command",
                                 IpcCommand {

@@ -24,6 +24,7 @@ import {
   Minus,
   Monitor,
   Music,
+  PictureInPicture2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -154,6 +155,7 @@ interface HubViewProps {
   pendingDuelFriend: EpicFriendItem | null;
   onConsumedDuelFriend: () => void;
   onLogoutEpic: () => void;
+  onEnterWidgetMode: () => void;
   onToggleNativeDesktopWidget: () => void;
   onToggleSound: () => void;
   onHideToTray: () => void;
@@ -222,6 +224,7 @@ export const HubView = memo(function HubView({
   pendingDuelFriend,
   onConsumedDuelFriend,
   onLogoutEpic,
+  onEnterWidgetMode,
   onToggleNativeDesktopWidget,
   onToggleSound,
   onHideToTray,
@@ -732,9 +735,11 @@ export const HubView = memo(function HubView({
       >
         <div className="flex items-center gap-3 h-full min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-[#FF7B1C] flex items-center justify-center shadow-[0_0_12px_rgba(255,123,28,0.35)]">
-              <Sparkles className="w-4 h-4 text-[#0B0D11]" />
-            </div>
+            <img
+              src="/dripkit-icon.png"
+              alt="DripKit"
+              className="w-8 h-8 object-contain drop-shadow-[0_2px_10px_rgba(0,229,255,0.28)]"
+            />
             <div>
               <div className="font-display text-xs font-bold tracking-widest text-white leading-none">
                 DRIPKIT
@@ -895,11 +900,25 @@ export const HubView = memo(function HubView({
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={onEnterWidgetMode}
+            title={
+              ru
+                ? 'Свернуть в компактный HUD-оверлей (Ctrl+Shift+M)'
+                : 'Switch to Compact HUD Overlay (Ctrl+Shift+M)'
+            }
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#161B24] border border-[#00E5FF]/45 hover:border-[#00E5FF] text-[#00E5FF] hover:text-white font-display text-[10px] font-bold uppercase transition cursor-pointer"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{ru ? 'ОВЕРЛЕЙ' : 'OVERLAY'}</span>
+          </button>
+
           {platformInfo.desktopWidgetAvailable && (
             <button
               type="button"
               onClick={onToggleNativeDesktopWidget}
-              title={ru ? 'Виджет магазина на рабочем столе' : 'Desktop Wallpaper Widget'}
+              title={ru ? 'Фоновый Wayland-виджет на обоях' : 'Wayland Wallpaper Widget'}
               className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg font-display text-[10px] font-bold uppercase border cursor-pointer ${
                 nativeWidgetRunning
                   ? 'bg-[#09291B] border-[#00E676]/60 text-[#5CFFAC]'
@@ -907,7 +926,7 @@ export const HubView = memo(function HubView({
               }`}
             >
               <Monitor className="w-3.5 h-3.5" />
-              {nativeWidgetRunning ? (ru ? 'ОВЕРЛЕЙ' : 'ON') : ru ? 'ОВЕРЛЕЙ' : 'OFF'}
+              {nativeWidgetRunning ? 'WLP ON' : 'WLP'}
             </button>
           )}
 

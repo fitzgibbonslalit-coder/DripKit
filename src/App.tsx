@@ -18,6 +18,7 @@ import type {
   ShopLockerMatch,
   ShopResponse,
   UserState,
+  WindowMode,
 } from './types/fortnite';
 import type { CloudUserSummary } from './types/supabase';
 import {
@@ -47,6 +48,7 @@ import {
   sendDesktopNotification,
   setAlwaysOnTop,
   setAutostart,
+  setWindowMode,
   toggleNativeDesktopWidget,
 } from './utils/tauriBridge';
 import {
@@ -61,6 +63,7 @@ import {
 import { getPaletteSourceUrl } from './utils/rarityVisuals';
 import { computeShopMatchesForLocker } from './utils/colorMatch';
 import { HubView, type HubTab } from './components/HubView';
+import { WidgetView } from './components/WidgetView';
 import { playUiSound } from './utils/soundFx';
 import { t } from './i18n/translations';
 
@@ -112,6 +115,7 @@ function buildSessionBaseline(dash: EpicFullDashboard): SessionDeltaSummary {
 export default function App() {
   const [userState, setUserState] = useState<UserState>(DEFAULT_USER_STATE);
   const [stateLoaded, setStateLoaded] = useState(false);
+  const [windowMode, setWindowModeState] = useState<WindowMode>('hub');
   const [hubTab, setHubTab] = useState<HubTab>('combo');
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo>({
     os: 'windows',
@@ -166,8 +170,24 @@ export default function App() {
     }
   }, []);
 
+  const switchWindowMode = useCallback((nextMode: WindowMode) => {
+    setWindowModeState(nextMode);
+    void setWindowMode(nextMode);
+    playUiSound('tab', soundFxRef.current);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key.toLowerCase() === 'm' || e.code === 'KeyM')) {
+        e.preventDefault();
+        setWindowModeState((prev) => {
+          const next: WindowMode = prev === 'widget' ? 'hub' : 'widget';
+          void setWindowMode(next);
+          return next;
+        });
+        playUiSound('tab', soundFxRef.current);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
@@ -179,6 +199,7 @@ export default function App() {
   }, []);
 
   const handleDesktopIpcCommand = useCallback((cmd: IpcCommand) => {
+    setWindowModeState('hub');
     if (
       cmd.tab === 'combo' ||
       cmd.action === 'open_combo' ||
@@ -311,6 +332,9 @@ export default function App() {
 
       if (!active) return;
       setUserState(loadedState);
+      if (loadedState.settings.startMode === 'widget') {
+        setWindowModeState('widget');
+      }
       setPalettes(cachedPal);
       setPlatformInfo(plat);
       setNativeWidgetRunning(widgetRunning);
@@ -321,7 +345,7 @@ export default function App() {
       }
 
       unlisteners = await listenSystemEvents(
-        () => {},
+        (mode) => setWindowModeState(mode),
         () => void loadCoreData(loadedState.settings.language, true),
         handleDesktopIpcCommand
       );
@@ -963,60 +987,97 @@ export default function App() {
   return (
     <LazyMotion features={domMax} strict>
       <div className="h-screen w-screen overflow-hidden bg-[#0B0E14]">
-        <HubView
-          lang={lang}
-          soundEnabled={userState.settings.soundFx}
-          activeTab={hubTab}
-          epicAccount={userState.epicAccount}
-          epicDashboard={epicDashboard}
-          loadingDashboard={loadingDashboard}
-          syncingEpic={syncingEpic}
-          shop={shop}
-          shopError={shopError}
-          newCosmetics={newCosmetics}
-          lockerItems={lockerItems}
-          ownedIds={userState.lockerIds}
-          wishlistIds={userState.wishlistIds}
-          shopMatches={shopMatches}
-          palettes={palettes}
-          ownedSet={ownedSet}
-          wishlistSet={wishlistSet}
-          savedCombos={userState.savedCombos}
-          comboInitialEquipItem={comboInitialEquipItem}
-          platformInfo={platformInfo}
-          nativeWidgetRunning={nativeWidgetRunning}
-          loadingShop={loadingShop}
-          loadingLocker={loadingLocker}
-          onChangeTab={setHubTab}
-          onOpenEpicLogin={handleOpenEpicLogin}
-          onResyncEpic={handleResyncEpic}
-          onRefreshDashboard={handleRefreshDashboard}
-          onEquipInFortnite={handleEquipInFortnite}
-          sessionBaseline={sessionBaseline}
-          onResetSessionBaseline={handleResetSessionBaseline}
-          onNotifyToast={handleNotifyToast}
-          onOpenCommandPalette={handleOpenCommandPalette}
-          pendingDuelFriend={pendingDuelFriend}
-          onConsumedDuelFriend={handleConsumedDuelFriend}
-          onLogoutEpic={handleLogoutEpic}
-          onToggleNativeDesktopWidget={handleToggleDesktopWidget}
-          onToggleSound={handleToggleSound}
-          onHideToTray={handleHideToTray}
-          closeToTray={userState.settings.closeToTray}
-          onCloseWindow={handleCloseWindow}
-          onToggleLang={handleToggleLang}
-          onRefresh={handleRefresh}
-          onOpenSettings={handleOpenSettings}
-          onSelectItem={handleSelectItem}
-          onToggleOwned={handleToggleOwned}
-          onToggleWishlist={handleToggleWishlist}
-          onRequestPalettes={requestPalettes}
-          onSaveCombo={handleSaveCombo}
-          onImportCombos={handleImportCombos}
-          onUpdateCombo={handleUpdateCombo}
-          onDeleteCombo={handleDeleteCombo}
-          onInspectById={setPendingInspectId}
-        />
+        {windowMode === 'widget' ? (
+          <WidgetView
+            lang={lang}
+            alwaysOnTop={userState.settings.alwaysOnTop}
+            epicAccount={userState.epicAccount}
+            epicDashboard={epicDashboard}
+            sessionBaseline={sessionBaseline}
+            shop={shop}
+            newCosmetics={newCosmetics}
+            shopMatches={shopMatches}
+            ownedSet={ownedSet}
+            wishlistSet={wishlistSet}
+            loadingShop={loadingShop}
+            onExpandHub={(targetTab) => {
+              if (targetTab) setHubTab(targetTab);
+              switchWindowMode('hub');
+            }}
+            onToggleAlwaysOnTop={() =>
+              handleUpdateSettings({ alwaysOnTop: !userState.settings.alwaysOnTop })
+            }
+            onRefresh={handleRefresh}
+            onHideToTray={handleHideToTray}
+            onOpenEpicLogin={handleOpenEpicLogin}
+            onToggleWishlist={handleToggleWishlist}
+            onOpenItemInStudio={(item) => {
+              setComboInitialEquipItem(item);
+              setHubTab('combo');
+              switchWindowMode('hub');
+            }}
+            onInspectItemInHub={(item, shopEntry) => {
+              switchWindowMode('hub');
+              handleSelectItem(item, shopEntry);
+            }}
+          />
+        ) : (
+          <HubView
+            lang={lang}
+            soundEnabled={userState.settings.soundFx}
+            activeTab={hubTab}
+            epicAccount={userState.epicAccount}
+            epicDashboard={epicDashboard}
+            loadingDashboard={loadingDashboard}
+            syncingEpic={syncingEpic}
+            shop={shop}
+            shopError={shopError}
+            newCosmetics={newCosmetics}
+            lockerItems={lockerItems}
+            ownedIds={userState.lockerIds}
+            wishlistIds={userState.wishlistIds}
+            shopMatches={shopMatches}
+            palettes={palettes}
+            ownedSet={ownedSet}
+            wishlistSet={wishlistSet}
+            savedCombos={userState.savedCombos}
+            comboInitialEquipItem={comboInitialEquipItem}
+            platformInfo={platformInfo}
+            nativeWidgetRunning={nativeWidgetRunning}
+            loadingShop={loadingShop}
+            loadingLocker={loadingLocker}
+            onChangeTab={setHubTab}
+            onOpenEpicLogin={handleOpenEpicLogin}
+            onResyncEpic={handleResyncEpic}
+            onRefreshDashboard={handleRefreshDashboard}
+            onEquipInFortnite={handleEquipInFortnite}
+            sessionBaseline={sessionBaseline}
+            onResetSessionBaseline={handleResetSessionBaseline}
+            onNotifyToast={handleNotifyToast}
+            onOpenCommandPalette={handleOpenCommandPalette}
+            pendingDuelFriend={pendingDuelFriend}
+            onConsumedDuelFriend={handleConsumedDuelFriend}
+            onLogoutEpic={handleLogoutEpic}
+            onEnterWidgetMode={() => switchWindowMode('widget')}
+            onToggleNativeDesktopWidget={handleToggleDesktopWidget}
+            onToggleSound={handleToggleSound}
+            onHideToTray={handleHideToTray}
+            closeToTray={userState.settings.closeToTray}
+            onCloseWindow={handleCloseWindow}
+            onToggleLang={handleToggleLang}
+            onRefresh={handleRefresh}
+            onOpenSettings={handleOpenSettings}
+            onSelectItem={handleSelectItem}
+            onToggleOwned={handleToggleOwned}
+            onToggleWishlist={handleToggleWishlist}
+            onRequestPalettes={requestPalettes}
+            onSaveCombo={handleSaveCombo}
+            onImportCombos={handleImportCombos}
+            onUpdateCombo={handleUpdateCombo}
+            onDeleteCombo={handleDeleteCombo}
+            onInspectById={setPendingInspectId}
+          />
+        )}
 
         {toast && (
           <div
