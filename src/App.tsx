@@ -24,7 +24,6 @@ import {
   computeShopMatchesNative,
   DEFAULT_USER_STATE,
   epicLogout,
-  epicOpenLoginWindow,
   epicResyncLocker,
   equipComboInFortnite,
   extractPalettes,
@@ -73,6 +72,9 @@ const CommandPaletteModal = lazy(() =>
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((mod) => ({ default: mod.SettingsModal }))
+);
+const EpicLoginModal = lazy(() =>
+  import('./components/EpicLoginModal').then((mod) => ({ default: mod.EpicLoginModal }))
 );
 
 function getTodaySessionKey(accountId: string): string {
@@ -139,6 +141,7 @@ export default function App() {
     shopEntry?: ShopItem;
   } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showEpicLogin, setShowEpicLogin] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [pendingDuelFriend, setPendingDuelFriend] = useState<EpicFriendItem | null>(null);
   const [sessionBaseline, setSessionBaseline] = useState<SessionDeltaSummary | null>(null);
@@ -227,6 +230,28 @@ export default function App() {
     }
   }, []);
 
+  const applyEpicSyncResult = useCallback(
+    (res: EpicSyncResult) => {
+      setSyncingEpic(false);
+      setShowEpicLogin(false);
+      playUiSound('combo', soundFxRef.current);
+      setUserState((prev) => ({
+        ...prev,
+        lockerIds: res.syncedLockerIds,
+        epicAccount: res.account,
+      }));
+      void loadDashboard(lang, true);
+      showTempToast(
+        'ok',
+        lang === 'ru'
+          ? `Аккаунт ${res.account.displayName} подключён: ${res.account.syncedCount} предметов!`
+          : `Connected ${res.account.displayName}: ${res.account.syncedCount} items!`,
+        4500
+      );
+    },
+    [lang, loadDashboard, showTempToast]
+  );
+
   // Listen to native Epic OAuth window callback events
   useEffect(() => {
     let unlisteners: (() => void)[] = [];
@@ -236,6 +261,7 @@ export default function App() {
       const subs = await listenEpicAuthEvents(
         () => {
           if (!active) return;
+          setShowEpicLogin(false);
           setSyncingEpic(true);
           setToast({
             kind: 'sync',
@@ -247,21 +273,7 @@ export default function App() {
         },
         (res: EpicSyncResult) => {
           if (!active) return;
-          setSyncingEpic(false);
-          playUiSound('combo', soundFxRef.current);
-          setUserState((prev) => ({
-            ...prev,
-            lockerIds: res.syncedLockerIds,
-            epicAccount: res.account,
-          }));
-          void loadDashboard(lang, true);
-          showTempToast(
-            'ok',
-            lang === 'ru'
-              ? `Аккаунт ${res.account.displayName} подключён: ${res.account.syncedCount} предметов!`
-              : `Connected ${res.account.displayName}: ${res.account.syncedCount} items!`,
-            4500
-          );
+          applyEpicSyncResult(res);
         },
         (msg: string) => {
           if (!active) return;
@@ -276,7 +288,7 @@ export default function App() {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [lang, loadDashboard, showTempToast]);
+  }, [lang, applyEpicSyncResult, showTempToast]);
 
   useEffect(() => {
     let active = true;
@@ -639,12 +651,10 @@ export default function App() {
     };
   }, [shop, lockerOutfits, userState.lockerIds, ownedSet, palettes]);
 
-  const handleOpenEpicLogin = useCallback(async () => {
+  const handleOpenEpicLogin = useCallback(() => {
     playUiSound('equip', soundFxRef.current);
-    await epicOpenLoginWindow(lang).catch((e) => {
-      showTempToast('err', String(e));
-    });
-  }, [lang, showTempToast]);
+    setShowEpicLogin(true);
+  }, []);
 
   const handleResyncEpic = useCallback(async () => {
     if (syncingEpic) return;
@@ -1070,6 +1080,15 @@ export default function App() {
                 setPendingDuelFriend(fr);
                 setHubTab('career');
               }}
+            />
+          )}
+
+          {showEpicLogin && (
+            <EpicLoginModal
+              lang={lang}
+              onClose={() => setShowEpicLogin(false)}
+              onAuthorized={applyEpicSyncResult}
+              onErrorToast={(msg) => showTempToast('err', msg, 5000)}
             />
           )}
 

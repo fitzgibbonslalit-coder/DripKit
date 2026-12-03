@@ -242,22 +242,35 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 const EPIC_REDIRECT_CAPTURE_JS: &str = r#"
 (function() {
+  var redirected = false;
+  function extractAuthCode(raw) {
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw.trim());
+      if (parsed && parsed.authorizationCode) return String(parsed.authorizationCode).trim();
+    } catch (_) {}
+    var m = raw.match(/"authorizationCode"\s*:\s*"([a-fA-F0-9]{20,64})"/);
+    return m ? m[1] : null;
+  }
   function checkEpicRedirect() {
+    if (redirected) return;
     if (location.origin !== 'https://www.epicgames.com') return;
     if (!location.pathname || !location.pathname.includes('/id/api/redirect')) return;
-    var text = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+    var pre = document.querySelector && document.querySelector('pre');
+    var text = (pre && pre.textContent) || (document.body ? (document.body.innerText || document.body.textContent || '') : '');
     if (!text || !text.includes('authorizationCode')) {
       setTimeout(checkEpicRedirect, 60);
       return;
     }
-    try {
-      var data = JSON.parse(text.trim());
-      if (data && data.authorizationCode) {
-        document.documentElement.style.background = '#0B0E14';
+    var code = extractAuthCode(text);
+    if (code) {
+      redirected = true;
+      document.documentElement.style.background = '#0B0E14';
+      if (document.body) {
         document.body.innerHTML = '<div style="display:flex;flex-direction:column;gap:12px;height:100vh;align-items:center;justify-content:center;background:#0B0E14;color:#00E5FF;font-family:system-ui,sans-serif;font-weight:700;font-size:15px;"><div>Connecting Fortnite Locker...</div></div>';
-        location.replace('http://vaultpulse.localhost/epic-callback?code=' + encodeURIComponent(data.authorizationCode));
       }
-    } catch (_) {
+      location.replace('https://dripkit.invalid/epic-callback?code=' + encodeURIComponent(code));
+    } else {
       setTimeout(checkEpicRedirect, 80);
     }
   }
@@ -266,6 +279,7 @@ const EPIC_REDIRECT_CAPTURE_JS: &str = r#"
   } else {
     checkEpicRedirect();
   }
+  window.addEventListener('load', checkEpicRedirect);
 })();
 "#;
 
@@ -279,7 +293,7 @@ fn extract_code_from_url(url: &tauri::Url) -> Option<String> {
 }
 
 #[tauri::command]
-fn epic_open_login_window(app: AppHandle, language: String) -> Result<(), String> {
+async fn epic_open_login_window(app: AppHandle, language: String) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("epic-auth") {
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -299,12 +313,16 @@ fn epic_open_login_window(app: AppHandle, language: String) -> Result<(), String
         } else {
             "Sign in with Epic Games — DripKit"
         })
-        .inner_size(480.0, 690.0)
+        .inner_size(500.0, 710.0)
         .resizable(true)
         .center()
+        .background_color(tauri::window::Color(11, 14, 20, 255))
         .initialization_script(EPIC_REDIRECT_CAPTURE_JS)
         .on_navigation(move |nav_url| {
-            let is_callback = nav_url.host_str() == Some("vaultpulse.localhost")
+            let host = nav_url.host_str().unwrap_or("");
+            let is_callback = host == "dripkit.invalid"
+                || host == "vaultpulse.localhost"
+                || (host == "localhost" && nav_url.path().contains("/launcher/authorized"))
                 || nav_url.scheme() == "com.epicgames.fortnite";
             if is_callback {
                 if let Some(code) = extract_code_from_url(nav_url) {

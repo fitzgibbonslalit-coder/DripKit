@@ -422,6 +422,7 @@ pub async fn poll_device_code_login(
         .form(&[
             ("grant_type", "device_code"),
             ("device_code", device_code),
+            ("token_type", "eg1"),
         ])
         .send()
         .await
